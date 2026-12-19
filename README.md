@@ -5,7 +5,8 @@
 # Guise
 
 Switch developer identities across command-line tools with one
-profile. Guise selects the identity. Mise manages tool versions.
+profile. Guise selects the identity. [Mise](https://mise.jdx.dev/)
+manages tool versions.
 
 **Preview:** Manual tests confirmed that switching profiles selected
 the expected accounts in Claude Code and Codex. Other tools and
@@ -291,6 +292,31 @@ run = 'guise exec "${GUISE_ACTIVE_PROFILE:?select a profile}" -- gcloud auth lis
 
 Running `guise exec work -- mise run identity` sets the profile for
 the task, but does not control how mise rewrites PATH.
+
+## Releases
+
+[Release Please](https://github.com/googleapis/release-please) uses
+Conventional Commits on `main` to maintain a release PR. Use `fix:`
+for patches and `feat:` for minor releases. Before 1.0, breaking
+changes also bump the minor version. The first release is `v0.1.0`.
+
+The repository must allow GitHub Actions to create pull requests
+under **Settings → Actions → General → Workflow permissions**.
+The workflow uses the built-in GitHub token. Bot-created PRs may
+need approval to run checks.
+
+Review the version, Cargo lockfile and changelog before merging the
+release PR. Merging creates a tag and a draft GitHub release. CI
+retests that commit on macOS and Linux (ARM64 and x86-64), then
+publishes all four archives and `SHA256SUMS` together. It does not
+publish to crates.io.
+
+If packaging fails, rerun the failed jobs. To resume an existing
+draft from scratch, run this with its tag:
+
+```bash
+gh workflow run release.yml --ref main -f resume=v0.1.0
+```
 
 ## Develop
 

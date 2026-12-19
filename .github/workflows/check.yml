@@ -4,12 +4,14 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
     inputs:
-      draft:
-        description: Prepare a draft release from the selected version tag
+      release-sha:
         required: true
-        type: boolean
-        default: false
+        type: string
+      release-tag:
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
@@ -20,9 +22,18 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.release-sha || github.sha }}
           persist-credentials: false
+      - name: Verify release version
+        if: inputs.release-tag
+        env:
+          TAG: ${{ inputs.release-tag }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "guise") | .version')
+          test "$TAG" = "v$version"
+          test "$version" = "$(jq -er '.["."]' .release-please-manifest.json)"
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y fish zsh
       - if: runner.os == 'macOS'
@@ -38,24 +49,10 @@ jobs:
           python3 tests/bench.py
           target=$(rustc -vV | awk '/^host:/ {print $2}')
           tar -czf "guise-$target.tar.gz" -C target/release guise
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.release-tag
         with:
           name: guise-${{ matrix.runner }}
           path: guise-*.tar.gz
-  draft:
-    needs: check
-    if: github.event_name == 'workflow_dispatch' && inputs.draft && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: guise-*
-          merge-multiple: true
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          sha256sum guise-*.tar.gz > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --draft --verify-tag --generate-notes guise-*.tar.gz SHA256SUMS
+          if-no-files-found: error
+          overwrite: true
