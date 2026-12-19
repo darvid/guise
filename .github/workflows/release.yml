@@ -12,11 +12,92 @@ on:
 permissions:
   contents: read
 
+# Serialize release decisions, including the time spent testing a candidate.
+concurrency: guise-release-please
+
 jobs:
-  prepare:
-    if: github.ref == 'refs/heads/main'
+  propose:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    concurrency: guise-release-please
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      number: ${{ steps.candidate.outputs.number }}
+      head: ${{ steps.candidate.outputs.head }}
+      tag: ${{ steps.candidate.outputs.tag }}
+    steps:
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          skip-github-release: true
+      - name: Verify the pending release and sync it with main
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          branch=release-please--branches--main--components--guise
+          # An unchanged release PR may not appear in the action outputs.
+          number=$(gh api "$repo/pulls?base=main&state=open&head=$GITHUB_REPOSITORY_OWNER:$branch" --jq '.[0].number // empty')
+          if [[ -z "$number" ]]; then exit 0; fi
+          for attempt in {1..12}; do
+            pr=$(gh api "$repo/pulls/$number")
+            if jq -e '.mergeable != null' <<< "$pr" >/dev/null; then break; fi
+            sleep 5
+          done
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch" '
+            .user.login == "github-actions[bot]" and .head.repo.full_name == $repo and
+            .head.ref == $branch and .base.ref == "main" and .state == "open" and
+            .mergeable and (.draft | not) and .changed_files <= 4 and
+            any(.labels[]; .name == "autorelease: pending")
+          ' <<< "$pr" >/dev/null
+          gh api "$repo/pulls/$number/files" | jq -e '
+            length > 0 and all(.[];
+              (.status == "added" or .status == "modified") and
+              (.filename | IN("Cargo.toml","Cargo.lock","CHANGELOG.md",".release-please-manifest.json")))
+          ' >/dev/null
+          title=$(jq -r .title <<< "$pr")
+          [[ "$title" =~ ^chore\(main\):\ release\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]
+          tag="v${BASH_REMATCH[1]}"
+          head=$(jq -r .head.sha <<< "$pr")
+          # Release Please can leave an unchanged PR behind main. GitHub's
+          # synthetic merge ref can also be stale, so test an up-to-date head.
+          behind=$(gh api "$repo/compare/$GITHUB_SHA...$head" --jq .behind_by)
+          if [[ "$behind" != 0 ]]; then
+            test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+            gh api -X PUT "$repo/pulls/$number/update-branch" -f expected_head_sha="$head"
+            previous=$head
+            for attempt in {1..20}; do
+              sleep 3
+              head=$(gh api "$repo/pulls/$number" --jq .head.sha)
+              if [[ "$head" != "$previous" ]]; then break; fi
+            done
+            gh api "$repo/commits/$head" | jq -e --arg base "$GITHUB_SHA" --arg previous "$previous" '
+              [.parents[].sha] == [$previous, $base]
+            ' >/dev/null
+          fi
+          printf 'number=%s\nhead=%s\ntag=%s\n' "$number" "$head" "$tag" >> "$GITHUB_OUTPUT"
+
+  # A PR created with GITHUB_TOKEN may need approval for pull_request
+  # workflows. Test the updated release head here with read-only permissions.
+  verify:
+    needs: propose
+    if: needs.propose.outputs.number
+    uses: ./.github/workflows/check.yml
+    with:
+      release-tag: ${{ needs.propose.outputs.tag }}
+      release-sha: ${{ needs.propose.outputs.head }}
+      candidate: true
+
+  prepare:
+    needs: [propose, verify]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (needs.propose.result == 'success' &&
+        (needs.verify.result == 'success' || !needs.propose.outputs.number)))
+    runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
@@ -25,10 +106,27 @@ jobs:
       tag: ${{ steps.draft.outputs.tag }}
       sha: ${{ steps.draft.outputs.sha }}
     steps:
+      - name: Merge only the tested release PR
+        if: needs.verify.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.propose.outputs.number }}
+          HEAD_SHA: ${{ needs.propose.outputs.head }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          gh api "$repo/pulls/$PR" | jq -e '
+            .base.ref == "main" and (.draft | not) and
+            any(.labels[]; .name == "autorelease: pending")
+          ' >/dev/null
+          gh api -X PUT "$repo/pulls/$PR/merge" -f sha="$HEAD_SHA" -f merge_method=squash |
+            jq -e '.merged == true'
+      # The token's merge does not trigger another push workflow.
       - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         id: release
         if: github.event_name == 'push'
         with:
+          skip-github-pull-request: true
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
       - name: Check draft and tag
