@@ -26,13 +26,12 @@ jobs:
     outputs:
       number: ${{ steps.candidate.outputs.number }}
       head: ${{ steps.candidate.outputs.head }}
-      merge: ${{ steps.candidate.outputs.merge }}
       tag: ${{ steps.candidate.outputs.tag }}
     steps:
       - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           skip-github-release: true
-      - name: Identify the pending release and its test merge
+      - name: Verify the pending release and sync it with main
         id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -62,21 +61,33 @@ jobs:
           [[ "$title" =~ ^chore\(main\):\ release\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]
           tag="v${BASH_REMATCH[1]}"
           head=$(jq -r .head.sha <<< "$pr")
-          merge=$(jq -r .merge_commit_sha <<< "$pr")
-          gh api "$repo/commits/$merge" | jq -e --arg base "$GITHUB_SHA" --arg head "$head" '
-            [.parents[].sha] == [$base, $head]
-          ' >/dev/null
-          printf 'number=%s\nhead=%s\nmerge=%s\ntag=%s\n' "$number" "$head" "$merge" "$tag" >> "$GITHUB_OUTPUT"
+          # Release Please can leave an unchanged PR behind main. GitHub's
+          # synthetic merge ref can also be stale, so test an up-to-date head.
+          behind=$(gh api "$repo/compare/$GITHUB_SHA...$head" --jq .behind_by)
+          if [[ "$behind" != 0 ]]; then
+            test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+            gh api -X PUT "$repo/pulls/$number/update-branch" -f expected_head_sha="$head"
+            previous=$head
+            for attempt in {1..20}; do
+              sleep 3
+              head=$(gh api "$repo/pulls/$number" --jq .head.sha)
+              if [[ "$head" != "$previous" ]]; then break; fi
+            done
+            gh api "$repo/commits/$head" | jq -e --arg base "$GITHUB_SHA" --arg previous "$previous" '
+              [.parents[].sha] == [$previous, $base]
+            ' >/dev/null
+          fi
+          printf 'number=%s\nhead=%s\ntag=%s\n' "$number" "$head" "$tag" >> "$GITHUB_OUTPUT"
 
   # A PR created with GITHUB_TOKEN may need approval for pull_request
-  # workflows. Test the actual merge commit here with read-only permissions.
+  # workflows. Test the updated release head here with read-only permissions.
   verify:
     needs: propose
     if: needs.propose.outputs.number
     uses: ./.github/workflows/check.yml
     with:
       release-tag: ${{ needs.propose.outputs.tag }}
-      release-sha: ${{ needs.propose.outputs.merge }}
+      release-sha: ${{ needs.propose.outputs.head }}
       candidate: true
 
   prepare:
