@@ -36,8 +36,15 @@ jobs:
           test "$version" = "$(jq -er '.["."]' .release-please-manifest.json)"
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y fish zsh
-      - if: runner.os == 'macOS'
-        run: command -v fish || brew install fish
+      # Homebrew no longer provides an Intel macOS bottle for Fish.
+      - name: Use the universal Fish binary
+        if: runner.os == 'macOS'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/fish-shell/fish-shell/releases/download/4.9.3/fish-4.9.3.app.zip -o fish.zip
+          echo '3619fa92d540ed0dff4816594429290550d21b92226e0523457e5f0242c5e9a8  fish.zip' | shasum -a 256 -c -
+          unzip -q fish.zip
+          echo "$RUNNER_TEMP/fish-4.9.3.app/Contents/Resources/base/usr/local/bin" >> "$GITHUB_PATH"
       - run: |
           command -v bash
           command -v zsh
