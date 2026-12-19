@@ -1,0 +1,61 @@
+name: Check Guise
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Prepare a draft release from the selected version tag
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y fish zsh
+      - if: runner.os == 'macOS'
+        run: command -v fish || brew install fish
+      - run: |
+          command -v bash
+          command -v zsh
+          command -v fish
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --release --locked
+          python3 tests/bench.py
+          target=$(rustc -vV | awk '/^host:/ {print $2}')
+          tar -czf "guise-$target.tar.gz" -C target/release guise
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guise-${{ matrix.runner }}
+          path: guise-*.tar.gz
+  draft:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' && inputs.draft && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: guise-*
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum guise-*.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --draft --verify-tag --generate-notes guise-*.tar.gz SHA256SUMS

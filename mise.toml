@@ -1,0 +1,43 @@
+[tools]
+rust = "stable"
+
+[tasks.install]
+description = "Install or replace the local Guise binary"
+run = "cargo +stable install --locked --path . --force"
+
+[tasks.dev]
+description = "Run Guise from source (e.g. mise run dev status)"
+run = "cargo run --locked --quiet --"
+
+[tasks.build]
+description = "Build the debug binary"
+run = "cargo build --locked"
+
+[tasks.release]
+description = "Build the optimized binary without installing it"
+run = "cargo build --locked --release"
+
+[tasks.fmt]
+description = "Format Rust sources"
+run = "cargo fmt --all"
+
+[tasks."fmt:check"]
+description = "Check formatting without changing files"
+run = "cargo fmt --all --check"
+
+[tasks.lint]
+description = "Run Clippy and fail on warnings"
+run = "cargo clippy --locked --all-targets -- -D warnings"
+
+[tasks.test]
+description = "Run tests, optionally filtered by name"
+run = "cargo test --locked"
+
+[tasks.check]
+description = "Check formatting, lint and run tests"
+depends = ["fmt:check", "lint", "test"]
+
+[tasks.bench]
+description = "Measure local CLI and shim performance"
+depends = ["release"]
+run = "python3 tests/bench.py"

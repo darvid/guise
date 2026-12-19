@@ -1,0 +1,309 @@
+<p align="center">
+  <img src="docs/assets/guise.png" alt="Guise logo" width="192">
+</p>
+
+# Guise
+
+Switch developer identities across command-line tools with one
+profile. Guise selects the identity. Mise manages tool versions.
+
+**Preview:** Manual tests confirmed that switching profiles selected
+the expected accounts in Claude Code and Codex. Other tools and
+scenarios still need verification. See the
+[release checks](docs/adapters.md#live-release-checks).
+
+## Supported tools
+
+Use the adapter ID with `guise add`, `guise remove` and
+`guise create --tools`. For example, `guise add work github` enables
+`gh` for the `work` profile.
+
+| Tool | Adapter ID | Command | What switches |
+| --- | --- | --- | --- |
+| Claude Code | `claude` | `claude` | Account, settings, skills |
+| Codex | `codex` | `codex` | Account, config, instructions |
+| Google Cloud CLI | `gcloud` | `gcloud` | Account, project, ADC |
+| GitHub CLI | `github` | `gh` | Account, host |
+| Git | `git` | `git` | Author, email, SSH identity, signing |
+| AWS CLI | `aws` | `aws` | Profile, region, credentials, SSO cache |
+| Vercel | `vercel` | `vercel`, `vc` | Account, team scope |
+| Pi | `pi` | `pi` | Provider, credentials, sessions |
+| Gemini CLI | `gemini` | `gemini` | Account, settings, instructions |
+| Kubernetes | `kubectl` | `kubectl` | Kubeconfig, context, namespace |
+
+See [adapter settings and limitations](docs/adapters.md) for details.
+
+## Install
+
+On macOS or Linux, install Rust 1.89+ and the tools you want to use.
+From this directory, install or update the local binary:
+
+```bash
+mise run install
+guise init
+```
+
+Without mise, use `cargo install --locked --path . --force` instead
+of `mise run install`. The install task doesn't modify your shell.
+
+Alternatively, register a local build with mise:
+
+```bash
+cargo install --locked --path . --root "$HOME/.local/opt/guise"
+mise link cargo:guise@local "$HOME/.local/opt/guise"
+mise use -g cargo:guise@local
+```
+
+Run `guise init` after installation. It provisions enabled tools and
+creates Guise's own shims. Run `guise reshim` after moving the binary.
+It does not edit shell startup files or mise shims.
+
+## Activate
+
+After mise activation, run the line for your shell. Add it to your
+startup file if you want it in new terminals.
+
+```bash
+eval "$(guise activate zsh)"
+eval "$(guise activate bash)"
+```
+
+```fish
+guise activate fish | source
+```
+
+Activation also installs Tab completion in the current shell. Try
+`guise use <Tab>`, `guise add work <Tab>` or
+`guise share work claude <Tab>`. Profile and tool suggestions update
+as you change the configuration. Zsh uses the standard `compinit`
+completion system.
+
+For completions alone, without switching hooks, use
+`guise completions fish | source`, `eval "$(guise completions bash)"`
+or `eval "$(guise completions zsh)"` instead.
+
+### Directory status line
+
+To show the profile and enabled tools when changing directories,
+set `statusline = true` under `[settings]` in Guise's config. It is
+off by default. Override it for one shell with
+`set -gx GUISE_STATUSLINE 1` (Fish) or `export GUISE_STATUSLINE=1`
+(Bash and Zsh). Use `0` to disable it or unset it to follow config.
+
+```console
+$ cd ~/src/work
+guise  → work (via ~/src/work)  ·  tools: claude, gcloud
+$ cd ~
+guise  → personal (default)  ·  tools: claude, codex
+```
+
+Only interactive shells print the line, on stderr. Set `NO_COLOR=1`
+to disable colors. Redirected output stays plain. The `via` path
+uses at most 32 columns, keeping the end of long paths. Use
+`guise explain` for the full path. Moving within the same profile
+or leaving a binding without a default stays quiet.
+
+## Use
+
+```bash
+guise create personal --tools claude,gcloud
+guise create work --tools claude,gcloud
+guise login work claude
+guise login work gcloud
+guise login personal claude
+guise login personal gcloud
+guise bind work ~/src/work
+guise bind personal ~/src/personal
+guise status
+guise doctor
+```
+
+To add Codex to an existing setup, update Guise and run:
+
+```bash
+guise reshim
+guise add work codex
+guise login work codex
+guise exec work -- codex
+```
+
+For a new profile, include `codex` in `--tools`. Once the shim is
+installed, active profiles without Codex deny it by default.
+Guise leaves `~/.codex` alone. See [Codex](docs/adapters.md#codex).
+
+Bind existing directories. Descendants inherit the deepest binding.
+The nearest reviewed project file takes precedence over bindings.
+With neither, Guise uses the optional global default.
+
+```bash
+guise use work                    # this shell, across directory changes
+guise switch                      # interactive picker
+guise exec personal -- gcloud config list
+guise exec work -- python app.py
+guise auto                        # resume directory selection
+guise off                         # restore original shell values
+```
+
+`guise use work` selects the work gcloud configuration too. No
+`gcloud config configurations activate` step is needed. CLI login does
+not create Application Default Credentials (ADC). For SDK use, run:
+
+```bash
+guise login work gcloud --adc
+guise use work
+```
+
+Reapply the profile after changing ADC or editing configuration.
+If Guise detects default ADC but no profile ADC, it blocks commands
+through shims and `guise exec` except the two gcloud login commands.
+Programs launched outside Guise can still use default credentials.
+`guise status` runs `claude auth status --json`, `codex login status`
+and `gcloud auth list` for enabled tools. It reports local sign-in
+state, not whether a token still works. `unknown` means the check
+failed or the tool is unavailable. ADC presence is separate from CLI
+login. When Claude reports a signed-in email, Guise shows it in
+status output and in `details.tools.claude.email` with `--json`.
+Redact it before sharing status output. Guise never prints tokens.
+
+`guise current`, `guise status` and `guise list` accept `--json`.
+In status JSON, `details.tools.<tool>.authenticated` is `true`, `false`
+or `null` (unknown). The gcloud entry also includes `adc_present`.
+Use `guise explain` to inspect selection and `guise env` for a redacted
+plan. `guise which gcloud` shows the underlying executable.
+
+## Additional adapters
+
+```bash
+guise create dev --tools github,git,aws,vercel,pi,gemini,kubectl
+guise use dev
+guise login github
+guise login aws
+guise status
+guise status --verify
+```
+
+Use `guise add work github` to enable one adapter instead. The
+`github` adapter handles `gh`, and `vercel` handles both `vercel`
+and `vc`. The seven new adapters install shims only when at least
+one profile enables them. Once enabled anywhere, the default deny
+policy applies to other active profiles too. Enable Git in each
+profile where you need it. Git uses a profile-specific global config
+instead of your usual global Git settings.
+
+For these tools, `configured` means Guise selected a configuration,
+not that authentication succeeded. `--verify` can make network
+requests and run native credential helpers. It checks GitHub, AWS,
+Vercel, Kubernetes and a configured Pi provider. Git and Gemini
+remain configuration-only. Review the
+[adapter settings and limitations](docs/adapters.md#optional-adapters)
+before using these tools with real accounts.
+
+## Configure
+
+Edit `$XDG_CONFIG_HOME/guise/config.toml` (default
+`~/.config/guise/config.toml`). Example:
+
+```toml
+schema_version = 1
+default = "personal"
+
+[settings]
+resolver = "auto"
+unconfigured = "deny"
+statusline = false
+
+[profiles.personal]
+tools = ["claude", "gcloud"]
+
+[profiles.work]
+tools = ["claude", "gcloud"]
+
+[profiles.work.gcloud]
+configuration = "team-dev"
+project = "example-development"
+
+[profiles.work.env]
+APP_ENV = "development"
+
+[bindings]
+"~/src/work" = "work"
+```
+
+Run `guise share` to see sharing settings, active profile first.
+Use `guise share work claude instructions` to import your global
+Claude instructions. Use `guise unshare work claude instructions`
+to undo it. Replace `instructions` with `rules` to share rules.
+For Codex, use `guise share personal codex instructions` or
+`guise share personal codex rules`. Run `guise share` to discover
+each tool’s available resources. Rules can grant command approvals
+across profiles. See [sharing details](docs/adapters.md#codex-sharing).
+
+Run `guise init` to provision manually added profiles or configuration
+names. Never store secrets in this file. The project and configuration
+settings are optional. See [adapter details](docs/adapters.md).
+
+For a project selection, create a `guise.toml` containing only
+`profile = "work"`. Review it, then run `guise trust` from the project.
+Changes or moves require fresh trust. Use `guise untrust` to revoke.
+Untrusted files block automatic selection instead of falling back.
+A session override wins over project files. Explicit commands win
+over both. Invalid selections fail.
+
+Use `guise add work gcloud` or `guise remove work gcloud` to change
+tools. `guise delete work` removes metadata, bindings and a matching
+default, not tool files. Reusing a name can reopen those files.
+`--purge` asks before deleting enabled tools' standard directories.
+It does not revoke tokens, remove custom paths or clear keychains.
+
+## Limits
+
+- A missing tool in an active profile is denied through Guise. Set
+  `unconfigured = "passthrough"` to permit native behavior. With no
+  active profile or after `off`, tools run natively.
+- Shims resolve independently of shell hooks. Direct binaries, SDKs,
+  keychains, explicit command flags and tasks that replace PATH or
+  credentials can bypass Guise. Guise is not a sandbox.
+- Bash wraps `cd` unless a function already exists. After `builtin cd`,
+  `popd` or a custom directory change, arbitrary commands may see stale
+  variables until the next prompt. If a hook fails, the prior shell
+  environment can remain active. Correct the error or use `guise off`.
+  Prefer `guise exec` for compound commands and scripts.
+- Restorable values stay in the original shell, not in a file or the
+  child's environment. A nested shell cannot restore its parent's
+  pre-activation secrets. Existing processes keep their environment.
+- Resolver modes: `auto` tries offline `mise which` then PATH, `mise`
+  requires a successful lookup and `path` skips mise. Without mise,
+  `auto` uses PATH and shows install guidance only during `init` and
+  `doctor`. No tools are installed automatically. Activate mise
+  first for any extra runtime variables its tools need.
+
+## Mise tasks
+
+Mise can put a tool ahead of Guise shims inside a task. The task
+inherits identity variables unless it overrides them, but a direct
+tool invocation may skip Guise checks and adapter arguments. For
+enforcement, invoke Guise **inside** the task:
+
+```toml
+[tasks.identity]
+run = 'guise exec "${GUISE_ACTIVE_PROFILE:?select a profile}" -- gcloud auth list'
+```
+
+Running `guise exec work -- mise run identity` sets the profile for
+the task, but does not control how mise rewrites PATH.
+
+## Develop
+
+```bash
+mise tasks                   # list tasks
+mise run dev status          # run from source without installing
+mise run fmt                 # format sources
+mise run check               # check formatting, lint and test
+mise run test shell_switching
+mise run build               # debug build
+mise run release             # optimized build, no publishing
+mise run bench               # build and benchmark the release binary
+```
+
+Tests use temporary homes and mock executables. Install Bash, Zsh
+and Fish to run all shell cases. No live logins run in CI.
