@@ -384,6 +384,10 @@ fn shims_mise_and_exit_status() {
 #[test]
 fn compact_output_keeps_diagnostics_and_json_separate() {
     let h = Home::new();
+    // Hosted runners may ship native tools with a valid signed-out status.
+    for tool in ["mise", "claude", "gcloud"] {
+        h.script(tool, "exit 1");
+    }
     assert_eq!(
         h.ok(&["create", "work", "--tools", "claude,gcloud"]),
         "✓ Created work\n"
