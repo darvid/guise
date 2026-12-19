@@ -74,7 +74,8 @@ check create test --tools claude,co"#
                 }
                 _ => {
                     cmd.arg("-f");
-                    r#"autoload -Uz compinit; compinit -D
+                    // Ignore insecure completion directories instead of prompting in CI.
+                    r#"autoload -Uz compinit; compinit -i -D
 eval "$(guise ACTION zsh)"
 [[ $_comps[guise] == _guise_complete ]] || exit 1
 compadd() { shift; print -rl -- "$@"; }
