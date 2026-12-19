@@ -302,14 +302,14 @@ changes also bump the minor version. The first release is `v0.1.0`.
 
 The repository must allow GitHub Actions to create pull requests
 under **Settings → Actions → General → Workflow permissions**.
-The workflow uses the built-in GitHub token. Bot-created PRs may
-need approval to run checks.
+The workflow uses the built-in GitHub token. It tests the proposed
+merge on macOS and Linux (ARM64 and x86-64) before automatically
+merging the bot's release PR. These checks run inside Release Guise
+even if GitHub holds the separate PR workflow for approval.
 
-Review the version, Cargo lockfile and changelog before merging the
-release PR. Merging creates a tag and a draft GitHub release. CI
-retests that commit on macOS and Linux (ARM64 and x86-64), then
-publishes all four archives and `SHA256SUMS` together. It does not
-publish to crates.io.
+The workflow then tags the release, rebuilds and tests the tagged
+commit, and publishes all four archives and `SHA256SUMS` together.
+It does not publish to crates.io. Ordinary PRs are not auto-merged.
 
 If packaging fails, rerun the failed jobs. To resume an existing
 draft from scratch, run this with its tag:

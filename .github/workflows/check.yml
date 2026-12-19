@@ -6,6 +6,9 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      candidate:
+        type: boolean
+        default: false
       release-sha:
         required: true
         type: string
@@ -57,7 +60,7 @@ jobs:
           target=$(rustc -vV | awk '/^host:/ {print $2}')
           tar -czf "guise-$target.tar.gz" -C target/release guise
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.release-tag
+        if: inputs.release-tag && !inputs.candidate
         with:
           name: guise-${{ matrix.runner }}
           path: guise-*.tar.gz
