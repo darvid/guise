@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/darvid/guise/compare/v0.1.0...v0.2.0) (2026-12-21)
+
+
+### Features
+
+* rename profiles without moving tool data ([#2](https://github.com/darvid/guise/issues/2)) ([e47f499](https://github.com/darvid/guise/commit/e47f4990ed4fa7db08dad38a2de4dea000216cf43e2ad7e017c567ad66dea452))
+
 ## 0.1.0 (2026-12-19)
 
 
