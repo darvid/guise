@@ -5,6 +5,34 @@ rust = "stable"
 description = "Install or replace the local Guise binary"
 run = "cargo +stable install --locked --path . --force"
 
+[tasks."install:local"]
+description = "Install this checkout separately and point Guise shims at it"
+run = '''
+set -eu
+root="$HOME/.local/opt/guise"
+PATH="$PATH:$root/bin" cargo +stable install --locked --path . --force --root "$root"
+"$root/bin/guise" reshim
+echo "Reload your Guise shell hook with $root/bin/guise"
+if [ "${SHELL##*/}" = fish ]; then echo '~/.local/opt/guise/bin/guise activate fish | source'; fi
+'''
+
+[tasks."install:restore"]
+description = "Point Guise shims back at the installed GitHub release"
+run = '''
+set -eu
+root=$(mise where github:darvid/guise)
+release="$root/guise"
+if [ ! -x "$release" ]; then
+  echo "Guise release not found in $root; install github:darvid/guise with mise first" >&2
+  exit 1
+fi
+"$release" reshim
+echo "Reload your Guise shell hook with $release"
+if [ "${SHELL##*/}" = fish ]; then
+  echo 'set -l release (mise where github:darvid/guise); "$release/guise" activate fish | source'
+fi
+'''
+
 [tasks.dev]
 description = "Run Guise from source (e.g. mise run dev status)"
 run = "cargo run --locked --quiet --"

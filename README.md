@@ -47,17 +47,36 @@ guise init
 Without mise, use `cargo install --locked --path . --force` instead
 of `mise run install`. The install task doesn't modify your shell.
 
-Alternatively, register a local build with mise:
-
-```bash
-cargo install --locked --path . --root "$HOME/.local/opt/guise"
-mise link cargo:guise@local "$HOME/.local/opt/guise"
-mise use -g cargo:guise@local
-```
-
 Run `guise init` after installation. It provisions enabled tools and
 creates Guise's own shims. Run `guise reshim` after moving the binary.
 It does not edit shell startup files or mise shims.
+
+### Switch between a local build and a GitHub release
+
+If mise manages `github:darvid/guise`, you can try this checkout
+without changing your mise configuration. From the repository root,
+run the task and reload the shell hook. For Fish:
+
+```fish
+mise run install:local
+~/.local/opt/guise/bin/guise activate fish | source
+```
+
+To switch back to the installed release:
+
+```fish
+mise run install:restore
+set -l release (mise where github:darvid/guise)
+"$release/guise" activate fish | source
+```
+
+Both tasks update Guise's shims for all shells. Existing shell
+functions still point to the previous binary until you reload them.
+Use the binary path printed by the task with the
+[activation command](#activate) for Bash or Zsh. New shells still
+follow your startup configuration. Restoring does not download a
+release, delete the local build or undo profile changes. Older
+releases may not understand settings added by a newer build.
 
 ## Activate
 
