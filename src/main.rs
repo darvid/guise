@@ -2,6 +2,7 @@ mod adapters;
 mod completion;
 mod config;
 mod execution;
+mod opencode;
 mod output;
 mod shell;
 use anyhow::{Context, Result, bail, ensure};
@@ -22,7 +23,7 @@ use toml_edit::{Array, DocumentMut, value};
     version,
     about = "Switch developer identities",
     disable_help_subcommand = true,
-    override_help = "Switch developer identities\n\nUsage: guise <command>\n\n  use <profile>     Switch this shell\n  switch            Pick a profile\n  auto              Follow the current directory\n  off               Restore the original environment\n  status            Show the active identity\n  exec <name> -- …  Run once as a profile\n\n  Setup       init, activate, completions, login\n  Profiles    create, list, show, rename, add, remove, delete, share, unshare\n  Projects    bind, unbind, bindings, trust, untrust\n  Inspect     current, explain, env, doctor, which, shims, reshim\n\nRun guise <command> --help for details."
+    override_help = "Switch developer identities\n\nUsage: guise <command>\n\n  use <profile>     Switch this shell\n  switch            Pick a profile\n  auto              Follow the current directory\n  off               Restore the original environment\n  status            Show the active identity\n  exec <name> -- …  Run once as a profile\n\n  Setup       init, activate, completions, login, opencode\n  Profiles    create, list, show, rename, add, remove, delete, share, unshare\n  Projects    bind, unbind, bindings, trust, untrust\n  Inspect     current, explain, env, doctor, which, shims, reshim\n\nRun guise <command> --help for details."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -39,6 +40,15 @@ struct Sharing {
 enum Cmd {
     /// Create configuration, provision tools and install Guise shims
     Init,
+    /// Resolve the current directory's Claude Agent settings for OpenCode
+    Opencode {
+        /// Install or refresh the OpenCode v2 server plugin
+        #[arg(long, conflicts_with = "uninstall")]
+        install: bool,
+        /// Remove only the Guise-managed plugin
+        #[arg(long)]
+        uninstall: bool,
+    },
     /// List sharing settings or enable sharing, e.g. guise share work claude instructions
     Share {
         #[arg(requires_all = ["tool", "resource"])]
@@ -599,6 +609,9 @@ fn main() -> Result<()> {
     }
     let cmd = Cli::parse().cmd;
     match cmd {
+        Cmd::Opencode { install, uninstall } if install || uninstall => {
+            return opencode::install(&paths, uninstall);
+        }
         Cmd::Activate { shell } => return shell.activate(&paths),
         Cmd::Completions { shell } => return shell.completions(),
         Cmd::Complete { words } => {
@@ -633,6 +646,7 @@ fn main() -> Result<()> {
         return mutate(&paths, &c, doc, cmd);
     }
     match cmd {
+        Cmd::Opencode { .. } => opencode::resolve(&paths, &c)?,
         Cmd::Hook { shell, action, arg } => shell.hook(&paths, &c, &action, arg.as_deref())?,
         Cmd::Use { .. } | Cmd::Switch | Cmd::Auto | Cmd::Off => {
             bail!("activate Guise in your shell first: guise activate <shell>")

@@ -191,6 +191,34 @@ or `null` (unknown). The gcloud entry also includes `adc_present`.
 Use `guise explain` to inspect selection and `guise env` for a redacted
 plan. `guise which gcloud` shows the underlying executable.
 
+### OpenCode Claude Agent
+
+Use a single OpenCode v2 server with different Claude accounts per
+directory. Install the server plugin from a stable Guise executable:
+
+```bash
+guise opencode --install
+guise opencode
+```
+
+The second command shows the Claude Agent settings for the current
+directory. The plugin uses the same automatic selection: trusted project,
+deepest binding, then default. It ignores shell overrides because one
+server can serve several terminals. It sets `configDir` only; sign in
+with `guise login <profile> claude` first. With no selection or explicit
+passthrough, OpenCode keeps its own settings.
+
+Run `/reload` in OpenCode after changing bindings or trust. If your
+server uses Guise shims, point `OPENCODE_CLAUDE_PATH` at the underlying
+Claude executable (`guise which claude`) so the shim doesn't select an
+account a second time. Explicit OpenCode settings can override the
+plugin.
+
+Run `guise opencode --install` again after moving or upgrading Guise.
+Use `guise opencode --uninstall` to remove the plugin. It lives in
+`$XDG_CONFIG_HOME/opencode/plugins/guise.js` (default `~/.config` for
+`XDG_CONFIG_HOME`). No project files or credentials are copied.
+
 ## Additional adapters
 
 ```bash
