@@ -45,11 +45,20 @@ pub(crate) struct Resource {
     pub file: &'static str,
     pub kind: Kind,
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub(crate) enum Kind {
     Directory,
     File,
     Import,
+    Setting {
+        key: &'static str,
+        validate: fn(&serde_json::Value) -> bool,
+    },
+}
+impl Kind {
+    pub(super) fn is_link(self) -> bool {
+        matches!(self, Self::Directory | Self::File)
+    }
 }
 impl Resource {
     pub const fn new(
@@ -84,7 +93,7 @@ impl SharedLink {
             marker: ctx.dir.join(format!(".guise-shared-{}", spec.name)),
             resource: spec.name,
             enabled: ctx.flag(&format!("share_{}", spec.name)),
-            directory: spec.kind == Kind::Directory,
+            directory: matches!(spec.kind, Kind::Directory),
         }
     }
 
