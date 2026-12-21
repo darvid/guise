@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/darvid/guise/compare/v0.2.0...v0.3.0) (2026-12-21)
+
+
+### Features
+
+* share Claude status lines without sharing other settings ([#4](https://github.com/darvid/guise/issues/4)) ([43e32a4](https://github.com/darvid/guise/commit/43e32a473b17bfbff3dc152d0274e6554296c294315173dda9b0de8d32e9f651))
+
 ## [0.2.0](https://github.com/darvid/guise/compare/v0.1.0...v0.2.0) (2026-12-21)
 
 
