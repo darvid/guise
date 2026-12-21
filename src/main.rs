@@ -22,7 +22,7 @@ use toml_edit::{Array, DocumentMut, value};
     version,
     about = "Switch developer identities",
     disable_help_subcommand = true,
-    override_help = "Switch developer identities\n\nUsage: guise <command>\n\n  use <profile>     Switch this shell\n  switch            Pick a profile\n  auto              Follow the current directory\n  off               Restore the original environment\n  status            Show the active identity\n  exec <name> -- …  Run once as a profile\n\n  Setup       init, activate, completions, login\n  Profiles    create, list, show, add, remove, delete, share, unshare\n  Projects    bind, unbind, bindings, trust, untrust\n  Inspect     current, explain, env, doctor, which, shims, reshim\n\nRun guise <command> --help for details."
+    override_help = "Switch developer identities\n\nUsage: guise <command>\n\n  use <profile>     Switch this shell\n  switch            Pick a profile\n  auto              Follow the current directory\n  off               Restore the original environment\n  status            Show the active identity\n  exec <name> -- …  Run once as a profile\n\n  Setup       init, activate, completions, login\n  Profiles    create, list, show, rename, add, remove, delete, share, unshare\n  Projects    bind, unbind, bindings, trust, untrust\n  Inspect     current, explain, env, doctor, which, shims, reshim\n\nRun guise <command> --help for details."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -83,6 +83,11 @@ enum Cmd {
     Remove {
         name: String,
         tool: String,
+    },
+    /// Rename a profile and its bindings without moving tool data
+    Rename {
+        old: String,
+        new: String,
     },
     Delete {
         name: String,
@@ -340,6 +345,35 @@ fn mutate(paths: &Paths, c: &Config, mut doc: DocumentMut, cmd: Cmd) -> Result<(
                 format!("Removed {tool} from {name}")
             }
         }
+        Cmd::Rename { old, new } => {
+            let profile = c.profile(&old)?;
+            config::name(&new)?;
+            ensure!(
+                !c.profiles.contains_key(&new),
+                "profile already exists: {new}"
+            );
+            let storage = profile.storage(&old);
+            editable_profile(&mut doc, &old);
+            let profiles = doc["profiles"].as_table_mut().context("invalid profiles")?;
+            let mut item = profiles.remove(&old).context("missing profile")?;
+            if storage == new {
+                item.as_table_mut()
+                    .context("invalid profile")?
+                    .remove("storage_id");
+            } else {
+                item["storage_id"] = value(storage);
+            }
+            profiles.insert(&new, item);
+            if c.default.as_ref() == Some(&old) {
+                doc["default"] = value(&new);
+            }
+            for (key, name) in &c.bindings {
+                if name == &old {
+                    doc["bindings"][key] = value(&new);
+                }
+            }
+            format!("Renamed {old} → {new}")
+        }
         Cmd::Delete {
             name,
             purge: requested,
@@ -350,7 +384,7 @@ fn mutate(paths: &Paths, c: &Config, mut doc: DocumentMut, cmd: Cmd) -> Result<(
                     let t = adapters::get(id)?;
                     let dir = t.context(paths, &name, p)?.dir;
                     ensure!(
-                        dir == t.directory(paths, &name) && !dir.is_symlink(),
+                        dir == t.directory(paths, p.storage(&name)) && !dir.is_symlink(),
                         "refusing to purge custom or linked directory"
                     );
                     if dir.try_exists()? {
@@ -582,6 +616,7 @@ fn main() -> Result<()> {
             }
             | Cmd::Unshare(_)
             | Cmd::Create { .. }
+            | Cmd::Rename { .. }
             | Cmd::Delete { .. }
             | Cmd::Add { .. }
             | Cmd::Remove { .. }

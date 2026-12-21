@@ -11,6 +11,8 @@ mod adapters;
 mod completion;
 #[path = "cli/hardening.rs"]
 mod hardening;
+#[path = "cli/rename.rs"]
+mod rename;
 const GUISE: &str = env!("CARGO_BIN_EXE_guise");
 struct Home(TempDir);
 fn success(out: Output) -> String {

@@ -151,8 +151,15 @@ pub struct Profile {
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     pub description: Option<String>,
+    /// Original namespace for tool state, independent of the displayed name.
+    pub storage_id: Option<String>,
     #[serde(flatten)]
     pub options: BTreeMap<String, toml::Table>,
+}
+impl Profile {
+    pub fn storage<'a>(&'a self, name: &'a str) -> &'a str {
+        self.storage_id.as_deref().unwrap_or(name)
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -173,8 +180,18 @@ impl Config {
         })?;
         ensure!(c.schema_version == 1, "unsupported schema version");
         let mut dirs = vec![];
+        let mut owners = BTreeMap::new();
         for (n, p) in &c.profiles {
             name(n)?;
+            let storage = p.storage(n);
+            name(storage)?;
+            ensure!(
+                owners.insert(storage, n).is_none()
+                    && (storage == n || !c.profiles.contains_key(storage)),
+                "profile name {storage} is reserved for existing tool storage"
+            );
+        }
+        for (n, p) in &c.profiles {
             for key in p.options.keys() {
                 adapters::get(key)?;
             }

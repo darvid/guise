@@ -250,6 +250,17 @@ Untrusted files block automatic selection instead of falling back.
 A session override wins over project files. Explicit commands win
 over both. Invalid selections fail.
 
+Use `guise rename work team` to rename a profile, its bindings and
+any matching default. The shell hook updates the current session.
+In other shells pinned to the old name, run `guise use team` or
+`guise auto`. Update project `guise.toml` references yourself and
+run `guise trust` again after reviewing the changes.
+
+Guise keeps the original tool directories and gcloud configuration
+name via `storage_id`. This preserves existing logins and reserves
+the original name while the profile exists. Rename it back to
+restore the original name. Use `guise show team` to see the paths.
+
 Use `guise add work gcloud` or `guise remove work gcloud` to change
 tools. `guise delete work` removes metadata, bindings and a matching
 default, not tool files. Reusing a name can reopen those files.
