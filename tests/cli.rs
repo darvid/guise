@@ -11,6 +11,8 @@ mod adapters;
 mod completion;
 #[path = "cli/hardening.rs"]
 mod hardening;
+#[path = "cli/opencode.rs"]
+mod opencode;
 #[path = "cli/rename.rs"]
 mod rename;
 #[path = "cli/statusline.rs"]
