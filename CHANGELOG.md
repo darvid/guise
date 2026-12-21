@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/darvid/guise/compare/v0.3.0...v0.4.0) (2026-12-21)
+
+
+### Features
+
+* **opencode:** select Claude Agent accounts by project directory ([#7](https://github.com/darvid/guise/issues/7)) ([0f77714](https://github.com/darvid/guise/commit/0f7771414761784feeda644747ce9823af6bf7cb88b3f3173b48bdaf36324ea4))
+
 ## [0.3.0](https://github.com/darvid/guise/compare/v0.2.0...v0.3.0) (2026-12-21)
 
 
