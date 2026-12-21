@@ -82,8 +82,8 @@ pub fn complete(paths: &Paths, words: &[String]) {
             "exec" if positional.len() == 1 => {
                 result.insert("--".into());
             }
-            "use" | "show" | "add" | "remove" | "delete" | "bind" | "exec" | "login" | "share"
-            | "unshare" => {
+            "use" | "show" | "rename" | "add" | "remove" | "delete" | "bind" | "exec" | "login"
+            | "share" | "unshare" => {
                 if let Ok(config) = paths.load().and_then(|doc| Config::parse(&doc, paths)) {
                     profile_args(paths, &config, name, &positional, &mut result);
                 }

@@ -24,6 +24,19 @@ function guise
     switch "$argv[1]"
         case use switch auto off
             _guise_apply $argv
+        case rename
+            @GUISE@ $argv; or return 1
+            set -l names (string match -v -- -- $argv[2..-1])
+            test (count $names) -eq 2; or return 0
+            if test "$GUISE_SESSION_OVERRIDE" = "$names[1]"
+                if not _guise_apply use "$names[2]"
+                    _guise_apply clear
+                    return 1
+                end
+            else if not _guise_apply refresh
+                _guise_apply clear
+                return 1
+            end
         case delete
             @GUISE@ $argv; or return 1
             if not _guise_apply deleted

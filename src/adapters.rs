@@ -15,6 +15,7 @@ pub struct ContextData<'a> {
     pub dir: PathBuf,
     home: &'a Path,
     pub profile: &'a str,
+    storage: &'a str,
     enabled: &'a [String],
     options: Option<&'a toml::Table>,
 }
@@ -102,7 +103,8 @@ pub trait Adapter: Sync {
             }
         }
         let mut ctx = ContextData {
-            dir: self.directory(paths, n),
+            dir: self.directory(paths, p.storage(n)),
+            storage: p.storage(n),
             home: &paths.home,
             profile: n,
             enabled: &p.tools,
@@ -469,7 +471,7 @@ impl Gcloud {
         c.option("configuration")
             .map(str::to_owned)
             .unwrap_or_else(|| {
-                let n = c.profile.replace('_', "-");
+                let n = c.storage.replace('_', "-");
                 if n.starts_with(|x: char| x.is_ascii_digit()) {
                     format!("guise-{n}")
                 } else {

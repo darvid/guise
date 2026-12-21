@@ -31,6 +31,17 @@ _guise_refresh() {
 guise() {
   case "${1-}" in
     use|switch|auto|off) _guise_apply "$@" ;;
+    rename)
+      @GUISE@ "$@" || return
+      shift
+      if [ "${1-}" = -- ]; then shift; fi
+      [ "$#" -ge 2 ] || return 0
+      if [ "${GUISE_SESSION_OVERRIDE-}" = "$1" ]; then
+        _guise_apply use "${3-$2}" || { _guise_apply clear; return 1; }
+      else
+        _guise_apply refresh || { _guise_apply clear; return 1; }
+      fi
+      ;;
     delete)
       @GUISE@ "$@" || return
       _guise_apply deleted || { _guise_apply clear; return 1; }
