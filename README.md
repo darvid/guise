@@ -234,6 +234,11 @@ Run `guise share` to see sharing settings, active profile first.
 Use `guise share work claude instructions` to import your global
 Claude instructions. Use `guise unshare work claude instructions`
 to undo it. Replace `instructions` with `rules` to share rules.
+Use `guise share work claude statusline` to reuse the default
+[Claude status line](docs/adapters.md#share-the-claude-status-line)
+without sharing the rest of Claude's settings. This is separate
+from Guise's directory status line.
+
 For Codex, use `guise share personal codex instructions` or
 `guise share personal codex rules`. Run `guise share` to discover
 each tool’s available resources. Rules can grant command approvals
@@ -250,7 +255,14 @@ Untrusted files block automatic selection instead of falling back.
 A session override wins over project files. Explicit commands win
 over both. Invalid selections fail.
 
-Use `guise rename work team` to rename a profile, its bindings and
+### Rename a profile
+
+```bash
+guise rename work team
+guise show team
+```
+
+Guise renames the profile and updates its directory bindings and
 any matching default. The shell hook updates the current session.
 In other shells pinned to the old name, run `guise use team` or
 `guise auto`. Update project `guise.toml` references yourself and
@@ -260,6 +272,8 @@ Guise keeps the original tool directories and gcloud configuration
 name via `storage_id`. This preserves existing logins and reserves
 the original name while the profile exists. Rename it back to
 restore the original name. Use `guise show team` to see the paths.
+
+### Change tools or delete a profile
 
 Use `guise add work gcloud` or `guise remove work gcloud` to change
 tools. `guise delete work` removes metadata, bindings and a matching

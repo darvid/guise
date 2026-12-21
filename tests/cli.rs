@@ -13,6 +13,8 @@ mod completion;
 mod hardening;
 #[path = "cli/rename.rs"]
 mod rename;
+#[path = "cli/statusline.rs"]
+mod statusline;
 const GUISE: &str = env!("CARGO_BIN_EXE_guise");
 struct Home(TempDir);
 fn success(out: Output) -> String {

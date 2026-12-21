@@ -134,11 +134,16 @@ pub trait Adapter: Sync {
         let links: Vec<_> = self
             .resources()
             .iter()
-            .filter(|r| r.kind != Kind::Import)
+            .filter(|r| r.kind.is_link())
             .map(|r| SharedLink::new(c, r))
             .collect();
         for link in &links {
             link.validate()?;
+        }
+        for spec in self.resources() {
+            if let Kind::Setting { key, validate } = spec.kind {
+                shared_setting::reconcile(c, spec, key, validate, Some(&mut changes))?;
+            }
         }
         self.setup(c, &mut changes)?;
         for link in links {
@@ -150,7 +155,7 @@ pub trait Adapter: Sync {
         if let Some(resource) = self
             .resources()
             .iter()
-            .find(|r| r.name == name && r.kind != Kind::Import)
+            .find(|r| r.name == name && r.kind.is_link())
         {
             SharedLink::new(ctx, resource).prepare(ctx)?;
         }
@@ -177,6 +182,7 @@ mod cloud;
 mod codex;
 mod developer;
 mod shared_link;
+mod shared_setting;
 pub const TOOLS: &[&dyn Adapter] = &[
     &Claude,
     &codex::Codex,
@@ -206,8 +212,12 @@ pub fn check_share(ctx: &ContextData, spec: &Resource) -> Result<()> {
     if !ctx.flag(&format!("share_{}", spec.name)) {
         return Ok(());
     }
-    if spec.kind == Kind::Import {
-        return claude_sharing::check_import(ctx);
+    match spec.kind {
+        Kind::Import => return claude_sharing::check_import(ctx),
+        Kind::Setting { key, validate } => {
+            return shared_setting::reconcile(ctx, spec, key, validate, None);
+        }
+        Kind::File | Kind::Directory => {}
     }
     SharedLink::new(ctx, spec).validate()?;
     ensure!(
@@ -372,6 +382,15 @@ impl Adapter for Claude {
             Resource::new("skills", ".claude", "skills", Kind::Directory),
             Resource::new("plugins", ".claude", "plugins", Kind::Directory),
             Resource::new("settings", ".claude", "settings.json", Kind::File),
+            Resource::new(
+                "statusline",
+                ".claude",
+                "settings.json",
+                Kind::Setting {
+                    key: "statusLine",
+                    validate: claude_sharing::valid_statusline,
+                },
+            ),
         ];
         ITEMS
     }

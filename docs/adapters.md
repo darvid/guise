@@ -82,6 +82,35 @@ Codex, affect all profiles using them. Guise refuses to overwrite
 local files, removes only links it created, and does not link
 `auth.json` or change `config.toml` in the Codex directory.
 
+## Share the Claude status line
+
+To reuse the status line inside Claude Code, configure it in
+`~/.claude/settings.json` first. Review the command before sharing:
+Claude runs it with the selected profile's environment. Use a shared
+script path such as `~/.claude/statusline.sh`. Do not put secrets
+in the command.
+
+```bash
+guise share work claude statusline
+guise doctor
+```
+
+Guise copies just the `statusLine` object into the profile's
+`settings.json`. The command must have type `command`, a nonempty
+`command` string and optionally a nonnegative integer `padding`.
+The script itself stays in place. Script edits take effect the next
+time Claude runs it. After changing the command or padding in the
+default settings, run `guise init` to sync the new value.
+
+Alternatively, set `share_statusline = true` under
+`[profiles.work.claude]` and run `guise init`. If the profile already
+links to the default settings, it already uses that status line.
+Guise won't edit linked files or overwrite a custom status line.
+
+Run `guise unshare work claude statusline` to stop syncing. Guise
+removes its copy only if you haven't edited it. It preserves other
+settings, though JSON formatting and key order may change.
+
 ## Share Claude instructions and rules
 
 Run `guise share` to list sharing settings without changing them.
@@ -237,7 +266,7 @@ guise share dev gemini instructions
 guise unshare dev pi themes
 ```
 
-- Claude: instructions, rules, skills, plugins, settings.
+- Claude: instructions, rules, skills, plugins, settings, statusline.
 - Codex: instructions, rules, skills, config.
 - Pi: instructions, skills, extensions, themes, settings.
 - Gemini: instructions, settings, skills, extensions.

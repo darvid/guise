@@ -3,6 +3,19 @@ use crate::config::save;
 use anyhow::{Result, ensure};
 use std::{fs, path::Path};
 
+pub(super) fn valid_statusline(value: &serde_json::Value) -> bool {
+    value["type"] == "command"
+        && value["command"]
+            .as_str()
+            .is_some_and(|cmd| !cmd.trim().is_empty() && !cmd.contains('\0'))
+        && value.get("padding").is_none_or(serde_json::Value::is_u64)
+        && value.as_object().is_some_and(|fields| {
+            fields
+                .keys()
+                .all(|k| matches!(k.as_str(), "type" | "command" | "padding"))
+        })
+}
+
 const IMPORT: &str = "@~/.claude/CLAUDE.md";
 const NEW_FILE: &str =
     "<!-- guise: shared instructions file -->\n@~/.claude/CLAUDE.md\n<!-- /guise -->\n\n";
