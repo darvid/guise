@@ -54,8 +54,10 @@ tools=['aws','gcloud','kubectl']
 [profiles.work.environments.staging.aws]
 account='111111111111'
 [profiles.work.environments.staging.gcloud]
+account='dev@example.invalid'
 project='studio-stage'
 [profiles.work.environments.staging.kubectl]
+account='stage-reader'
 context='stage'
 [profiles.work.environments.production]
 explicit_only=true"#,
@@ -66,7 +68,7 @@ explicit_only=true"#,
         "aws",
         r#"test "$GUISE_ACTIVE_TARGET" = work:staging || exit 1
 case "$*" in
-'sts get-caller-identity') echo 'read staging';;
+'--version') echo 'aws-cli';;
 'sts get-caller-identity --query Account --output text --no-cli-pager') echo 111111111111;;
 *) exit 1;; esac"#,
     );
@@ -99,19 +101,20 @@ case "$1 $2" in
                     | ["diff", "work:staging", "work:production", "--json"] => {
                         h.ok(args);
                     }
-                    ["verify", "work:staging", "aws" | "gcloud" | "kubectl", ..] => {
+                    [
+                        "verify",
+                        "work:staging",
+                        "aws" | "gcloud" | "kubectl",
+                        "--redacted",
+                        "--json",
+                    ] => {
                         let result: Value = serde_json::from_str(&h.ok(args)).unwrap();
                         assert_eq!(result["target"], "work:staging");
                         assert_eq!(result["ok"], true);
                     }
-                    [
-                        "exec",
-                        "work:staging",
-                        "--",
-                        "aws",
-                        "sts",
-                        "get-caller-identity",
-                    ] => assert_eq!(h.ok(args), "read staging\n"),
+                    ["exec", "work:staging", "--", "aws", "--version"] => {
+                        assert_eq!(h.ok(args), "aws-cli\n")
+                    }
                     _ => panic!("review skill command: {line}"),
                 }
                 count += 1;

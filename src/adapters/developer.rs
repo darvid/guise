@@ -68,10 +68,7 @@ impl Adapter for Github {
         .into())
     }
     fn diagnostic(&self, c: &ContextData) -> String {
-        match c.option("account") {
-            Some(account) => format!("{} · expected {account}", c.value("host", "github.com")),
-            None => c.value("host", "github.com").into(),
-        }
+        c.value("host", "github.com").into()
     }
     fn verify(&self, c: &ContextData, cmd: &mut Command) -> Option<AuthStatus> {
         let out = probe(
@@ -199,7 +196,7 @@ impl Adapter for Git {
             "Git has no login command; configure your profile's Git identity and use guise login github for GitHub",
         )
     }
-    fn diagnostic(&self, c: &ContextData) -> String {
-        c.value("email", "profile gitconfig").into()
+    fn diagnostic(&self, _: &ContextData) -> String {
+        "profile gitconfig".into()
     }
 }

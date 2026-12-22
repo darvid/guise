@@ -19,6 +19,12 @@ pub struct Args {
     /// Require the effective gcloud CLI project (not an ADC check).
     #[arg(long, requires = "tool")]
     pub project: Option<String>,
+    /// Explicitly require private output (the default). Safe for agent scripts.
+    #[arg(long, conflicts_with = "show_identity")]
+    pub redacted: bool,
+    /// Include observed accounts and projects in local diagnostics.
+    #[arg(long)]
+    pub show_identity: bool,
     #[arg(long)]
     pub json: bool,
 }
@@ -57,6 +63,13 @@ pub struct Check {
     adc_present: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
+}
+
+impl Check {
+    pub fn redact(&mut self) {
+        self.account = None;
+        self.project = None;
+    }
 }
 
 pub struct Probes<'a> {
@@ -217,11 +230,7 @@ pub fn run(paths: &Paths, c: &Config, args: &Args) -> Result<i32> {
             "--project requires gcloud"
         );
         ensure!(
-            args.account.is_none()
-                || matches!(
-                    id.as_str(),
-                    "aws" | "github" | "gcloud" | "claude" | "kubectl" | "vercel"
-                ),
+            args.account.is_none() || adapters::get(id)?.settings().contains(&"account"),
             "this tool cannot report an account"
         );
     }
@@ -239,7 +248,10 @@ pub fn run(paths: &Paths, c: &Config, args: &Args) -> Result<i32> {
         let adapter = adapters::get(id)?;
         let ctx = adapter.context(paths, target, p)?;
         let auth = probes.observe(adapter, &ctx, true);
-        let check = probes.evaluate(adapter, &ctx, auth.as_ref(), Some(args));
+        let mut check = probes.evaluate(adapter, &ctx, auth.as_ref(), Some(args));
+        if !args.show_identity {
+            check.redact();
+        }
         results.insert(id, check);
     }
     // Prioritize a contradiction over a missing assertion on another tool.

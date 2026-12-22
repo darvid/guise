@@ -6,11 +6,11 @@ configurations and independently established expected values.
 ## Google Cloud
 
 ```bash
-guise verify work:staging gcloud --account dev@example.invalid \
-  --project studio-stage --json
+guise verify work:staging gcloud --redacted --json
 ```
 
-This checks the active CLI login and effective CLI project. A project
+Configure both account and project locally for this check. Setting
+`gcloud.account` also selects the CLI login. A project
 alone does not identify a principal. Check impersonation settings
 separately. Neither the login nor ADC file presence proves the ADC
 identity used by an SDK, Terraform or a service. Stop if the requested
@@ -20,7 +20,7 @@ workflow depends on a principal you cannot verify. Never switch with
 ## AWS
 
 ```bash
-guise verify work:staging aws --account 111111111111 --json
+guise verify work:staging aws --redacted --json
 ```
 
 A native profile selects credentials. The assertion checks the AWS
@@ -33,7 +33,7 @@ config or add a conflicting profile flag.
 ## Kubernetes
 
 ```bash
-guise verify work:staging kubectl --account stage-reader --json
+guise verify work:staging kubectl --redacted --json
 ```
 
 This checks the API server's observed username, not the cluster. Check
@@ -44,12 +44,13 @@ or print raw kubeconfig. Credential plugins can execute code.
 ## Git, GitHub and Vercel
 
 - For GitHub run
-  `guise verify work:staging github --account LOGIN --json`.
+  `guise verify work:staging github --redacted --json`.
   Confirm the configured host and intended repository. For a Git push,
   check the remote separately without logging credentials. Git author,
   signing identity, SSH agent and GitHub API identity are distinct.
 - For Vercel run
-  `guise verify work:staging vercel --account USER --json`.
+  `guise verify work:staging vercel --redacted --json`.
+  The local expectation is a Vercel username, not an email or team.
   Check project, team and deployment environment independently. A
   checkout's project link can still affect the destination.
 - Authentication is not approval to push, publish, merge or deploy.

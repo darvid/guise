@@ -194,9 +194,8 @@ Programs launched outside Guise can still use default credentials.
 and `gcloud auth list` for enabled tools. It reports local sign-in
 state, not whether a token still works. `unknown` means the check
 failed or the tool is unavailable. ADC presence is separate from CLI
-login. Claude and gcloud can report account email addresses in
-status output and in `details.tools.<tool>.email` with `--json`.
-Redact them before sharing status output. Guise never prints tokens.
+login. Use `--show-identity` only for local diagnostics. It includes
+observed identities such as Claude and gcloud email addresses.
 
 `guise current`, `guise status` and `guise list` accept `--json`.
 In status JSON, `details.tools.<tool>.authenticated` is `true`, `false`
@@ -449,23 +448,27 @@ user-level updates. Omit `-g` for project installs.
 ### Verify an identity
 
 Use a fully qualified target to avoid selecting the wrong default.
-The following example checks a synthetic staging account. Supply the
-expected ID from a trusted source, **not** from the probe itself.
+Enter the expected identity in your own terminal, using a trusted
+source independent of the probe. The hidden prompt keeps it out of
+chat, command arguments and shell history. Guise saves it as plain
+text in your local config. Enter an identifier, never a token.
 
 ```bash
-guise verify work:staging aws --account 111111111111 --json
+guise set work:staging vercel.account --prompt
+guise verify work:staging vercel --redacted --json
 ```
 
 Exit 0 requires an observed account matching all applicable
 expectations. Passing `--account` adds a check; it never overrides a
-configured expectation. AWS and GitHub can use their configured
-`account`. The gcloud `account` setting also selects the CLI login.
-For example:
+configured expectation. AWS, GitHub, Vercel, Kubernetes, Claude and
+gcloud support saved accounts. Use the Vercel username, not the team
+or email. The gcloud `account` setting also selects the CLI login.
 
-```bash
-guise verify work:staging gcloud --account dev@example.invalid \
-  --project studio-stage --json
-```
+`verify` and `status` omit observed accounts and projects by default.
+Use `verify --redacted` in scripts so older versions fail rather than
+print identities. `--show-identity` opts in for local troubleshooting.
+`show` and `diff` mask saved account values. Paths, target names and
+other settings can still contain identifying information.
 
 The gcloud check compares the active login and, when configured or
 requested, the effective CLI project. It does not confirm impersonation,

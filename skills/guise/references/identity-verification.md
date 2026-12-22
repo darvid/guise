@@ -1,6 +1,6 @@
 # Interpret the evidence
 
-Prefer `guise verify TARGET TOOL --json`. Without TOOL every enabled
+Use `guise verify TARGET TOOL --redacted --json`. Without TOOL every enabled
 tool is checked, including tools that cannot report a login. A
 provider probe can access the network. Avoid broad probes by default.
 
@@ -9,7 +9,7 @@ by the user or configured in Guise. An explicit assertion adds a
 requirement; it cannot override a conflicting configured expectation.
 
 ```bash
-guise verify work:staging aws --account 111111111111 --json
+guise verify work:staging aws --redacted --json
 ```
 
 Check the exit code **and** the schema 1 JSON. Read
@@ -20,7 +20,7 @@ Check the exit code **and** the schema 1 JSON. Read
 | 0 | matched | Check resource scope and user authorization next |
 | 1 | request/config error | Stop; inspect setup |
 | 2 | argument error | Check installed CLI help |
-| 3 | authenticated | Ask for an independent expected account |
+| 3 | authenticated | Ask the user to set the expectation locally |
 | 4 | mismatch | Stop; report the discrepancy without secrets |
 | 5 | unauthenticated | Ask the user to authenticate |
 | 6 | unknown | Stop; the probe did not establish identity |

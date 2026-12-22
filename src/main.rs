@@ -90,7 +90,11 @@ enum Cmd {
     Set {
         target: String,
         key: String,
-        value: String,
+        #[arg(required_unless_present = "prompt")]
+        value: Option<String>,
+        /// Enter a tool account privately in the terminal instead of argv.
+        #[arg(long, conflicts_with = "value")]
+        prompt: bool,
     },
     /// Remove a local setting
     Unset {
@@ -182,6 +186,9 @@ enum Cmd {
         /// Allow remote identity checks for supported tools
         #[arg(long)]
         verify: bool,
+        /// Include observed accounts and projects in local diagnostics.
+        #[arg(long)]
+        show_identity: bool,
         #[arg(long)]
         json: bool,
     },
@@ -359,12 +366,30 @@ fn mutate(paths: &Paths, c: &Config, mut doc: DocumentMut, cmd: Cmd) -> Result<(
             ref target,
             ref key,
         } => {
-            let raw = if let Cmd::Set { ref value, .. } = cmd {
-                Some(value.as_str())
-            } else {
-                None
+            let raw = match cmd {
+                Cmd::Set { prompt: true, .. } => {
+                    use std::io::{self, IsTerminal};
+                    let tool = key
+                        .strip_suffix(".account")
+                        .context("--prompt requires TOOL.account")?;
+                    ensure!(
+                        adapters::get(tool)?.settings().contains(&"account"),
+                        "this tool cannot report an account"
+                    );
+                    ensure!(
+                        io::stdin().is_terminal() && io::stderr().is_terminal(),
+                        "--prompt requires a terminal"
+                    );
+                    Some(
+                        dialoguer::Password::new()
+                            .with_prompt(format!("Expected {tool} account for {target}"))
+                            .interact()?,
+                    )
+                }
+                Cmd::Set { value, .. } => Some(value.context("expected a setting value")?),
+                _ => None,
             };
-            environment::setting(&mut doc, c, target, key, raw)?;
+            environment::setting(&mut doc, c, target, key, raw.as_deref())?;
             if matches!(key.as_str(), "gcloud.configuration" | "claude.config_dir") {
                 prepare = Some(target.clone());
             }
@@ -609,6 +634,7 @@ fn details(
     n: &str,
     json_output: bool,
     verify: bool,
+    show_identity: bool,
 ) -> Result<serde_json::Value> {
     let p = c.profile(n)?;
     let plan = c.plan(paths, s)?;
@@ -623,9 +649,17 @@ fn details(
         let ctx = t.context(paths, n, p)?;
         let exists = ctx.dir.is_dir();
         let auth = probes.observe(t, &ctx, verify);
-        let check = verify.then(|| probes.evaluate(t, &ctx, auth.as_ref(), None));
+        let check = verify.then(|| {
+            let mut result = probes.evaluate(t, &ctx, auth.as_ref(), None);
+            if !show_identity {
+                result.redact();
+            }
+            result
+        });
         let (authenticated, email) = match auth.as_ref() {
-            Some(adapters::AuthStatus::SignedIn { email }) => (Some(true), email.as_deref()),
+            Some(adapters::AuthStatus::SignedIn { email }) => {
+                (Some(true), email.as_deref().filter(|_| show_identity))
+            }
             Some(adapters::AuthStatus::Verified(_)) => (Some(true), None),
             Some(adapters::AuthStatus::SignedOut) => (Some(false), None),
             Some(adapters::AuthStatus::Configured) | None => (None, None),
@@ -634,7 +668,7 @@ fn details(
         if !json_output {
             if matches!(auth, Some(adapters::AuthStatus::Configured)) {
                 output::configured_row(id, &t.diagnostic(&ctx));
-            } else if let Some(adapters::AuthStatus::Verified(account)) = &auth {
+            } else if show_identity && let Some(adapters::AuthStatus::Verified(account)) = &auth {
                 output::auth_row(id, authenticated, Some(account), adc);
             } else {
                 output::auth_row(id, authenticated, email, adc);
@@ -659,12 +693,12 @@ fn details(
         }
         let mut info = json!({"storage":p.scope(id),"directory":ctx.dir,"exists":exists,"diagnostic":t.diagnostic(&ctx),"authenticated":authenticated});
         if p.parent_storage.is_some() {
-            info["settings"] = json!(p.options.get(id));
+            info["settings"] = json!(output::settings(p, id));
         }
         if matches!(auth, Some(adapters::AuthStatus::Configured)) {
             info["configured"] = json!(true);
         }
-        if let Some(adapters::AuthStatus::Verified(account)) = &auth {
+        if show_identity && let Some(adapters::AuthStatus::Verified(account)) = &auth {
             info["account"] = json!(account);
         }
         if let Some(email) = email {
@@ -693,12 +727,17 @@ fn inspect(paths: &Paths, c: &Config, s: Selection, cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Current { json: true } => println!("{}", json!(s)),
         Cmd::Current { json: false } => println!("{active}"),
-        Cmd::Status { json, verify, .. } => {
+        Cmd::Status {
+            json,
+            verify,
+            show_identity,
+            ..
+        } => {
             if !json {
                 output::status(paths, &s);
             }
             let details = n
-                .map(|name| details(paths, c, &s, name, json, verify))
+                .map(|name| details(paths, c, &s, name, json, verify, show_identity))
                 .transpose()?;
             if json {
                 println!(
@@ -838,7 +877,12 @@ fn dispatch(paths: Paths, cmd: Cmd) -> Result<()> {
         })
         | Cmd::Bind { name: target, .. } => {
             *target = c.qualify(&paths, target)?;
-            if target.ends_with(':') && !matches!(cmd, Cmd::Bind { .. } | Cmd::Show { .. }) {
+            if target.ends_with(':')
+                && !matches!(
+                    cmd,
+                    Cmd::Bind { .. } | Cmd::Show { .. } | Cmd::Set { .. } | Cmd::Unset { .. }
+                )
+            {
                 bail!("use the parent profile name to edit it");
             }
         }
