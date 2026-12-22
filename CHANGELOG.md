@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/darvid/guise/compare/v0.5.0...v0.6.0) (2026-12-22)
+
+
+### Features
+
+* verify target identities and publish the Guise agent skill ([#11](https://github.com/darvid/guise/issues/11)) ([0976421](https://github.com/darvid/guise/commit/09764210e2c04997cb549db9361e662423d71913ab484a5feceb8f4ae963928b))
+
 ## [0.5.0](https://github.com/darvid/guise/compare/v0.4.0...v0.5.0) (2026-12-22)
 
 
