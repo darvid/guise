@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/darvid/guise/compare/v0.4.0...v0.5.0) (2026-12-22)
+
+
+### Features
+
+* switch profile environments with per-tool credential storage ([#9](https://github.com/darvid/guise/issues/9)) ([efd4e0b](https://github.com/darvid/guise/commit/efd4e0bd219a740a6b307e5dcae5fefe2f24390c406addde6ca9576ef44149b4))
+
 ## [0.4.0](https://github.com/darvid/guise/compare/v0.3.0...v0.4.0) (2026-12-21)
 
 
