@@ -97,11 +97,6 @@ impl Adapter for Github {
         {
             return None;
         }
-        if c.option("account")
-            .is_some_and(|expected| !account.eq_ignore_ascii_case(expected))
-        {
-            return Some(AuthStatus::Mismatch(account.into()));
-        }
         Some(AuthStatus::Verified(account.into()))
     }
 }

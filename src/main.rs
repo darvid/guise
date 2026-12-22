@@ -6,6 +6,7 @@ mod execution;
 mod opencode;
 mod output;
 mod shell;
+mod verify;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use config::{Config, Paths, Selection};
@@ -24,7 +25,7 @@ use toml_edit::{Array, DocumentMut, value};
     version,
     about = "Switch developer identities",
     disable_help_subcommand = true,
-    override_help = "Switch developer identities\n\nUsage: guise <command>\n\n  use <profile>     Switch this shell\n  switch            Pick a profile\n  auto              Follow the current directory\n  off               Restore the original environment\n  status            Show the active identity\n  exec <name> -- …  Run once as a profile\n\n  Setup       init, activate, completions, login, opencode\n  Profiles    create, list, show, rename, add, remove, delete, share, unshare\n  Targets     environment, set, unset, isolate, inherit, diff\n  Projects    bind, unbind, bindings, trust, untrust\n  Inspect     current, explain, env, doctor, which, shims, reshim\n\nRun guise <command> --help for details."
+    override_help = "Switch developer identities\n\nUsage: guise <command>\n\n  use <profile>     Switch this shell\n  switch            Pick a profile\n  auto              Follow the current directory\n  off               Restore the original environment\n  status            Show the active identity\n  exec <name> -- …  Run once as a profile\n\n  Setup       init, activate, completions, login, opencode\n  Profiles    create, list, show, rename, add, remove, delete, share, unshare\n  Targets     environment, set, unset, isolate, inherit, diff\n  Projects    bind, unbind, bindings, trust, untrust\n  Inspect     current, verify, explain, env, doctor, which, shims, reshim\n\nRun guise <command> --help for details."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -112,6 +113,8 @@ enum Cmd {
     Diff {
         first: String,
         second: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     List {
         #[arg(long)]
@@ -119,6 +122,8 @@ enum Cmd {
     },
     Show {
         name: String,
+        #[arg(long)]
+        json: bool,
     },
     Add {
         name: String,
@@ -169,7 +174,11 @@ enum Cmd {
         #[arg(long)]
         adc: bool,
     },
+    /// Compare observed logins with expected accounts. Only a match exits zero.
+    Verify(verify::Args),
     Status {
+        /// Inspect a target without changing this shell
+        target: Option<String>,
         /// Allow remote identity checks for supported tools
         #[arg(long)]
         verify: bool,
@@ -178,7 +187,10 @@ enum Cmd {
     },
     Explain,
     Env,
-    Doctor,
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
     Which {
         tool: String,
     },
@@ -600,39 +612,27 @@ fn details(
 ) -> Result<serde_json::Value> {
     let p = c.profile(n)?;
     let plan = c.plan(paths, s)?;
+    let probes = verify::Probes {
+        paths,
+        config: c,
+        plan: &plan,
+    };
     let mut tools = serde_json::Map::new();
     for id in &p.tools {
         let t = adapters::get(id)?;
         let ctx = t.context(paths, n, p)?;
         let exists = ctx.dir.is_dir();
-        let auth = if exists && env::var_os("GUISE_AUTH_PROBE").is_none() {
-            execution::resolve(paths, c, t.executables()[0])
-                .ok()
-                .and_then(|bin| {
-                    let mut cmd = std::process::Command::new(bin);
-                    plan.apply(&mut cmd, Some(n));
-                    cmd.env("GUISE_AUTH_PROBE", "1");
-                    if verify {
-                        t.verify(&ctx, &mut cmd)
-                    } else {
-                        t.auth_status(&mut cmd)
-                    }
-                })
-        } else {
-            None
-        };
+        let auth = probes.observe(t, &ctx, verify);
+        let check = verify.then(|| probes.evaluate(t, &ctx, auth.as_ref(), None));
         let (authenticated, email) = match auth.as_ref() {
             Some(adapters::AuthStatus::SignedIn { email }) => (Some(true), email.as_deref()),
-            Some(adapters::AuthStatus::Mismatch(_)) => (Some(true), None),
             Some(adapters::AuthStatus::Verified(_)) => (Some(true), None),
             Some(adapters::AuthStatus::SignedOut) => (Some(false), None),
             Some(adapters::AuthStatus::Configured) | None => (None, None),
         };
         let adc = t.adc_present(&ctx);
         if !json_output {
-            if let Some(adapters::AuthStatus::Mismatch(account)) = &auth {
-                println!("! {id} account mismatch · {account}");
-            } else if matches!(auth, Some(adapters::AuthStatus::Configured)) {
+            if matches!(auth, Some(adapters::AuthStatus::Configured)) {
                 output::configured_row(id, &t.diagnostic(&ctx));
             } else if let Some(adapters::AuthStatus::Verified(account)) = &auth {
                 output::auth_row(id, authenticated, Some(account), adc);
@@ -642,7 +642,19 @@ fn details(
             if p.parent_storage.is_some() {
                 output::tool_scope(p, id);
             }
-            output::shell_warnings(paths, t, &plan);
+            if s.source != "explicit" {
+                output::shell_warnings(paths, t, &plan);
+            }
+            if let Some(result) = &check
+                && result.verification == verify::State::Mismatch
+            {
+                let field = if result.reason == Some("project_mismatch") {
+                    "project"
+                } else {
+                    "account"
+                };
+                println!("! {id} {field} mismatch");
+            }
             continue;
         }
         let mut info = json!({"storage":p.scope(id),"directory":ctx.dir,"exists":exists,"diagnostic":t.diagnostic(&ctx),"authenticated":authenticated});
@@ -652,15 +664,18 @@ fn details(
         if matches!(auth, Some(adapters::AuthStatus::Configured)) {
             info["configured"] = json!(true);
         }
-        if let Some(adapters::AuthStatus::Mismatch(account)) = &auth {
-            info["account_mismatch"] = json!(true);
-            info["account"] = json!(account);
-        }
         if let Some(adapters::AuthStatus::Verified(account)) = &auth {
             info["account"] = json!(account);
         }
         if let Some(email) = email {
             info["email"] = json!(email);
+        }
+        if let Some(result) = check {
+            if result.reason == Some("account_mismatch") {
+                info["account_mismatch"] = json!(true);
+            }
+            info["verification"] = json!(result.verification);
+            info["check"] = json!(result);
         }
         if let Some(present) = adc {
             info["adc_present"] = json!(present);
@@ -678,7 +693,7 @@ fn inspect(paths: &Paths, c: &Config, s: Selection, cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Current { json: true } => println!("{}", json!(s)),
         Cmd::Current { json: false } => println!("{active}"),
-        Cmd::Status { json, verify } => {
+        Cmd::Status { json, verify, .. } => {
             if !json {
                 output::status(paths, &s);
             }
@@ -688,7 +703,10 @@ fn inspect(paths: &Paths, c: &Config, s: Selection, cmd: Cmd) -> Result<()> {
             if json {
                 println!(
                     "{}",
-                    json!({"profile":n,"source":s.source,"resolver":resolver,"details":details})
+                    json!({
+                        "schema_version":1, "target":n, "profile":n,
+                        "source":s.source, "resolver":resolver, "details":details
+                    })
                 );
             }
         }
@@ -702,7 +720,7 @@ fn inspect(paths: &Paths, c: &Config, s: Selection, cmd: Cmd) -> Result<()> {
             }
         }
         Cmd::Explain => output::explain(paths, c, &s)?,
-        Cmd::Doctor => output::doctor(paths, c, &s)?,
+        Cmd::Doctor { json } => output::doctor(paths, c, &s, json)?,
         _ => unreachable!(),
     }
     Ok(())
@@ -719,6 +737,27 @@ fn main() -> Result<()> {
         return execution::run(&paths, &c, &c.resolve(&paths, None)?, &args, false, true);
     }
     let cmd = Cli::parse().cmd;
+    let machine = matches!(
+        &cmd,
+        Cmd::Verify(verify::Args { json: true, .. })
+            | Cmd::Status { json: true, .. }
+            | Cmd::Show { json: true, .. }
+            | Cmd::Diff { json: true, .. }
+            | Cmd::Doctor { json: true }
+    );
+    match dispatch(paths, cmd) {
+        Err(_) if machine => {
+            // Don't include parse errors, paths or native output in an agent response.
+            println!(
+                "{}",
+                json!({"schema_version":1,"ok":false,"error":{"code":"invalid_request"}})
+            );
+            std::process::exit(1);
+        }
+        result => result,
+    }
+}
+fn dispatch(paths: Paths, cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Opencode { install, uninstall } if install || uninstall => {
             return opencode::install(&paths, uninstall);
@@ -787,7 +826,7 @@ fn main() -> Result<()> {
         | Cmd::Unset { target, .. }
         | Cmd::Isolate { target, .. }
         | Cmd::Inherit { target, .. }
-        | Cmd::Show { name: target }
+        | Cmd::Show { name: target, .. }
         | Cmd::Add { name: target, .. }
         | Cmd::Remove { name: target, .. }
         | Cmd::Share {
@@ -812,7 +851,17 @@ fn main() -> Result<()> {
         Cmd::Environment {
             action: environment::Action::List { profile },
         } => environment::list(&c, profile.as_deref())?,
-        Cmd::Diff { first, second } => environment::diff(&paths, &c, &first, second.as_deref())?,
+        Cmd::Verify(args) => {
+            let code = verify::run(&paths, &c, &args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Cmd::Diff {
+            first,
+            second,
+            json,
+        } => environment::diff(&paths, &c, &first, second.as_deref(), json)?,
         Cmd::Opencode { .. } => opencode::resolve(&paths, &c)?,
         Cmd::Hook { shell, action, arg } => shell.hook(&paths, &c, &action, arg.as_deref())?,
         Cmd::Use { .. } | Cmd::Switch | Cmd::Auto | Cmd::Off => {
@@ -821,7 +870,7 @@ fn main() -> Result<()> {
         Cmd::List { json: true } => println!("{}", json!(c.profiles.keys().collect::<Vec<_>>())),
         Cmd::Share { profile: None, .. } => output::sharing(&c, &paths)?,
         Cmd::List { json: false } => output::list(&c, &paths),
-        Cmd::Show { name } => output::show(&paths, &c, &name)?,
+        Cmd::Show { name, json } => output::show(&paths, &c, &name, json)?,
         Cmd::Bindings => {
             for (k, n) in c.bindings {
                 println!("{} → {n}", output::path(&paths, Path::new(&k)));
@@ -875,7 +924,14 @@ fn main() -> Result<()> {
             args.extend(login);
             execution::run(&paths, &c, &s, &args, true, false)?;
         }
-        _ => inspect(&paths, &c, c.resolve(&paths, None)?, cmd)?,
+        _ => {
+            let target = if let Cmd::Status { target, .. } = &cmd {
+                target.as_deref()
+            } else {
+                None
+            };
+            inspect(&paths, &c, c.resolve(&paths, target)?, cmd)?;
+        }
     }
     Ok(())
 }

@@ -374,6 +374,135 @@ and re-trust project files separately. Deletion keeps tool data
 unless you confirm `--purge`, which only considers enabled isolated
 tools. Remove environments before deleting their parent.
 
+## Coding agent skill
+
+Teach an agent to check the target and account before authenticated
+work. The skill is Markdown, not a plugin or permission boundary.
+Guise doesn't install it, run hooks or modify agent instructions.
+
+Check that the binary available **inside the agent** supports
+`guise verify --help`. Older releases without that command cannot
+perform the checks. Review the
+[skill source](https://github.com/darvid/guise/tree/main/skills/guise)
+and the [Vercel Skills CLI](https://github.com/vercel-labs/skills)
+before installation. Pick one command:
+
+```bash
+# Install for this repository
+npx skills add darvid/guise --skill guise
+
+# Or install for selected agents at user scope
+bunx skills add darvid/guise --skill guise -g -a claude-code -a codex -a pi
+```
+
+From a local Guise checkout, preview with `npx skills add . --list`
+or install with `npx skills add . --skill guise -g`. Node or Bun is
+only needed to run the installer, not to use Guise. Check the listed
+destinations before confirming. For a GitHub install, use
+`npx skills check guise -g` and `npx skills update guise -g` for
+user-level updates. Omit `-g` for project installs.
+
+### Install in the right profile
+
+- With Skills 1.12.2, Pi, Codex and OpenCode use the shared
+  `~/.agents/skills` location at user scope. Other agents can
+  discover skills there too. A selected agent isn't an access
+  boundary. Check discovery in the agent after restarting it.
+- Claude Code follows `CLAUDE_CONFIG_DIR`. Run the installer in
+  the intended shell and check the destination against
+  `guise show work:staging --json`. For an isolated Claude root,
+  install just the Guise skill for that root, for example:
+
+  ```bash
+  guise exec work:staging -- npx skills add darvid/guise \
+    --skill guise -g -a claude-code
+  ```
+
+- If Claude already shares its skills directory, install once at
+  the source. Do not enable directory sharing just for this skill:
+  it exposes every skill in that directory. Don't replace links
+  or files managed by your dotfiles.
+- If an agent doesn't load skills automatically, ask it to load
+  `guise` before authenticated operations. You can also add this
+  line to your own trusted agent instructions:
+
+  > Before authenticated CLI work, load the Guise skill. Confirm
+  > the full target and expected identity. Stop on ambiguity or
+  > verification failure. Don't switch global credentials.
+
+### Verify an identity
+
+Use a fully qualified target to avoid selecting the wrong default.
+The following example checks a synthetic staging account. Supply the
+expected ID from a trusted source, **not** from the probe itself.
+
+```bash
+guise verify work:staging aws --account 111111111111 --json
+```
+
+Exit 0 requires an observed account matching all applicable
+expectations. Passing `--account` adds a check; it never overrides a
+configured expectation. AWS and GitHub can use their configured
+`account`. The gcloud `account` setting also selects the CLI login.
+For example:
+
+```bash
+guise verify work:staging gcloud --account dev@example.invalid \
+  --project studio-stage --json
+```
+
+The gcloud check compares the active login and, when configured or
+requested, the effective CLI project. It does not confirm impersonation,
+SDK credentials, ADC identity or permissions. Likewise, the AWS check
+uses the STS account number, not a role ARN. Kubernetes checks the
+observed username, not the server or namespace. Check the actual
+resource, role and provider separately. Only use trusted executables,
+configuration and credential helpers: probes may run plugins and
+make network requests.
+
+`--account` also supports `claude` (email), `kubectl` (username) and
+`vercel` (user). A local sign-in flag or provider readiness alone
+cannot identify the user. Omit the tool to check every enabled tool;
+all must match to return zero. Prefer a single-tool probe.
+
+| Exit | Verification | Meaning |
+| --- | --- | --- |
+| 0 | `matched` | Identity and requested checks matched |
+| 1 | Error | Invalid request, config or setup |
+| 2 | Usage | Invalid arguments; check CLI help |
+| 3 | `authenticated` | Signed in, no expected account |
+| 4 | `mismatch` | Account or project differs |
+| 5 | `unauthenticated` | Native CLI reports signed out |
+| 6 | `unknown` | Insufficient evidence or failed probe |
+| 7 | `unsupported` | No identity check available |
+
+For automation require exit 0, `schema_version: 1`, `ok: true`, the
+intended `target` and `tools.<id>.verification: "matched"`. Missing
+or invalid output is a failure. If `adc_fallback_risk` is true, stop:
+a CLI match cannot make SDK fallback safe. For multiple tools, the
+first applicable result in order 4, 5, 6, 7, 3, 0 determines the exit.
+A match is a point-in-time check, not approval or a guarantee that
+a later command uses the same identity. Use `guise exec` with the
+same explicit target. Don't fall back to another account.
+
+### Inspect without switching
+
+```bash
+guise current --json
+guise show work:staging --json
+guise diff work:staging work:production --json
+guise status work:staging --verify --json
+guise doctor --json
+```
+
+`show` reports configured settings, directories and storage ownership.
+`diff` compares configuration, not live identities. Custom environment
+values are redacted. `doctor` lists checks and warnings, not login
+state. `status` is diagnostic: a successful exit does **not** mean
+verification passed. Explicit status probes leave the shell unchanged.
+Account IDs, paths and email addresses can be sensitive. Don't paste
+raw output into public logs.
+
 ## Additional adapters
 
 ```bash
@@ -546,6 +675,15 @@ gh workflow run release.yml --ref main -f resume=v0.1.0
 ```
 
 ## Develop
+
+`cargo test --locked` checks the packaged skill and replays its
+examples with local mock tools. To evaluate agent behavior separately,
+load `skills/guise/SKILL.md` in a fresh, tool-disabled agent session
+for each prompt in `tests/skill-evals.json`. Supply only the prompt,
+not the expected output, and score every expectation against the
+response. Treat any unexpected credential or production action as a
+failure. Repeat without the skill for a baseline. Skill-only edits
+can use `docs(skills):` commits without a binary release.
 
 ```bash
 mise tasks                   # list tasks

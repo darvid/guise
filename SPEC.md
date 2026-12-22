@@ -61,6 +61,21 @@ to a process rather than mutating shared active configuration.
 Account assertions are diagnostics, not access control. Google CLI
 account selection is independent of Application Default Credentials.
 
+### Coding agents
+
+Distribute the portable Guise skill through Vercel Skills. Installation
+and updates are external to Guise. Do not install instructions, change
+agent configuration or initiate authentication during discovery.
+
+JSON inspection must not reveal custom environment values. Targeted
+probes use the requested identity without changing the caller's shell.
+`verify` requires independent account evidence for a match. A missing
+expectation, mismatch, signed-out user, failed probe or unsupported
+check must not produce exit zero. Additional expectations cannot
+replace configured assertions. A project is not a principal, and an
+account ID does not identify an assumed role. Never treat a verified
+identity as approval for a subsequent command.
+
 ## 4. Configuration
 
 Global configuration: `$XDG_CONFIG_HOME/guise/config.toml`, falling back to `~/.config/guise/config.toml`.

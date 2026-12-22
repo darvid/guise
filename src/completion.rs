@@ -89,9 +89,9 @@ pub fn complete(paths: &Paths, words: &[String]) {
                     .filter(|s| !s.is_hide_set())
                     .map(|s| s.get_name().into()),
             ),
-            "environment" | "diff" | "set" | "unset" | "isolate" | "inherit" | "use" | "show"
-            | "rename" | "add" | "remove" | "delete" | "bind" | "exec" | "login" | "share"
-            | "unshare" => {
+            "verify" | "status" | "environment" | "diff" | "set" | "unset" | "isolate"
+            | "inherit" | "use" | "show" | "rename" | "add" | "remove" | "delete" | "bind"
+            | "exec" | "login" | "share" | "unshare" => {
                 if let Ok(config) = paths.load().and_then(|doc| Config::parse(&doc, paths)) {
                     profile_args(paths, &config, name, &positional, &mut result);
                 }
@@ -225,7 +225,7 @@ fn profile_args(
                 .filter(|t| !p.tools.iter().any(|id| id == t.id()))
                 .map(|t| t.id().into()),
         ),
-        ("remove", 1) => out.extend(p.tools.iter().cloned()),
+        ("verify" | "remove", 1) => out.extend(p.tools.iter().cloned()),
         ("login", 1) => out.extend(p.tools.iter().filter(|id| can_login(id)).cloned()),
         ("share" | "unshare", 1 | 2) => {
             for id in &p.tools {

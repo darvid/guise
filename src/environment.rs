@@ -285,7 +285,13 @@ pub fn references(doc: &mut DocumentMut, c: &Config, old: &str, new: Option<&str
     }
 }
 
-pub fn diff(paths: &Paths, c: &Config, first: &str, second: Option<&str>) -> Result<()> {
+pub fn diff(
+    paths: &Paths,
+    c: &Config,
+    first: &str,
+    second: Option<&str>,
+    json_output: bool,
+) -> Result<()> {
     let (left, right) = if let Some(right) = second {
         (c.qualify(paths, first)?, right)
     } else {
@@ -299,10 +305,17 @@ pub fn diff(paths: &Paths, c: &Config, first: &str, second: Option<&str>) -> Res
     let right = c.qualify(paths, right)?;
     let a = c.profile(&left)?;
     let b = c.profile(&right)?;
-    println!("{left} → {right}");
-    let change = |key: &str, a: &str, b: &str| {
+    let mut changes = Vec::new();
+    if !json_output {
+        println!("{left} → {right}");
+    }
+    let mut change = |key: &str, a: &str, b: &str| {
         if a != b {
-            println!("  {key:<25} {a} → {b}");
+            if json_output {
+                changes.push(serde_json::json!({"key":key,"from":a,"to":b}));
+            } else {
+                println!("  {key:<25} {a} → {b}");
+            }
         }
     };
     for id in a.tools.iter().chain(&b.tools).collect::<BTreeSet<_>>() {
@@ -341,8 +354,18 @@ pub fn diff(paths: &Paths, c: &Config, first: &str, second: Option<&str>) -> Res
     }
     for key in a.env.keys().chain(b.env.keys()).collect::<BTreeSet<_>>() {
         if a.env.get(key) != b.env.get(key) {
-            println!("  env.{key}  changed (redacted)");
+            if json_output {
+                changes.push(serde_json::json!({"key":format!("env.{key}"),"redacted":true}));
+            } else {
+                println!("  env.{key}  changed (redacted)");
+            }
         }
+    }
+    if json_output {
+        println!(
+            "{}",
+            serde_json::json!({"schema_version":1,"from":left,"to":right,"changes":changes})
+        );
     }
     Ok(())
 }
