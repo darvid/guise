@@ -63,7 +63,7 @@ account selection is independent of Application Default Credentials.
 
 ### Coding agents
 
-Distribute the portable Guise skill through Vercel Skills. Installation
+Distribute the portable Guise skill via the Skills CLI. Installation
 and updates are external to Guise. Do not install instructions, change
 agent configuration or initiate authentication during discovery.
 
