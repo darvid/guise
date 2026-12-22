@@ -20,7 +20,7 @@ Guise manages complete developer identities across command-line tools. A profile
 - Support Bash, Zsh, and Fish.
 - Make additional adapters straightforward to implement.
 
-Non-goals: credential vaults, tool installation, remote synchronization, inheritance, cross-profile sharing, executable plugins, Windows, and process/filesystem sandboxing. No daemon or database is required.
+Non-goals: credential vaults, tool installation, remote synchronization, arbitrary profile inheritance, cross-profile sharing, executable plugins, Windows, and process/filesystem sandboxing. No daemon or database is required.
 
 ## 3. Domain model
 
@@ -41,7 +41,25 @@ client-a
 └── gcloud
 ```
 
-There is no separate tool-profile or context abstraction.
+### Profile environments
+
+A target is a profile or one of its named environments. Use
+`profile:environment`, `:environment` relative to the current
+profile, or `profile:` to bypass its optional default environment.
+There is no cross-profile inheritance or environment nesting.
+
+Resolve the target before building the tool plan. Inherited tools
+use the parent storage ID and merge runtime overrides. Independent
+tools use the stable parent and environment IDs joined by a dot,
+without copying parent credentials or settings. Environment variables
+overlay parent variables. Reject automatic selection of explicit-only
+targets, including trusted project references. Keep project files
+reference-only. Purging an environment must not delete parent data.
+
+Cloud project, account, region and context selection must be scoped
+to a process rather than mutating shared active configuration.
+Account assertions are diagnostics, not access control. Google CLI
+account selection is independent of Application Default Credentials.
 
 ## 4. Configuration
 
@@ -464,7 +482,7 @@ Each ordinary invocation selects the expected profile without extra arguments. C
 
 ## 20. Future roadmap
 
-Adapters: Codex, AWS, GitHub CLI, Kubernetes, Azure, Docker, Terraform, SSH, Git. Capabilities: declarative custom adapters, inheritance, cross-profile references, selective sharing, import/migration, secret manager integration, identity assertions, production safeguards, agent policies, prompt integration, and profile-aware mise tasks.
+Adapters: Codex, AWS, GitHub CLI, Kubernetes, Azure, Docker, Terraform, SSH, Git. Capabilities: declarative custom adapters, arbitrary inheritance, cross-profile references, selective sharing, import/migration, secret manager integration, identity assertions, production safeguards, agent policies, prompt integration, and profile-aware mise tasks.
 
 Preserve the core abstraction: one profile represents a complete working identity.
 

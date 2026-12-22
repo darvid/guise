@@ -16,7 +16,8 @@ pub fn complete(paths: &Paths, words: &[String]) {
     let mut cli = Cli::command();
     cli.build();
     let mut result = BTreeSet::new();
-    if prior.first().is_some_and(|s| s == "create")
+    if (prior.first().is_some_and(|s| s == "create")
+        || prior.starts_with(&["environment".into(), "create".into()]))
         && (prefix.starts_with("--tools=") || prior.last().is_some_and(|s| s == "--tools"))
     {
         let offset = prefix.rfind(['=', ',']).map_or(0, |i| i + 1);
@@ -82,8 +83,15 @@ pub fn complete(paths: &Paths, words: &[String]) {
             "exec" if positional.len() == 1 => {
                 result.insert("--".into());
             }
-            "use" | "show" | "rename" | "add" | "remove" | "delete" | "bind" | "exec" | "login"
-            | "share" | "unshare" => {
+            "environment" if positional.is_empty() => result.extend(
+                command
+                    .get_subcommands()
+                    .filter(|s| !s.is_hide_set())
+                    .map(|s| s.get_name().into()),
+            ),
+            "environment" | "diff" | "set" | "unset" | "isolate" | "inherit" | "use" | "show"
+            | "rename" | "add" | "remove" | "delete" | "bind" | "exec" | "login" | "share"
+            | "unshare" => {
                 if let Ok(config) = paths.load().and_then(|doc| Config::parse(&doc, paths)) {
                     profile_args(paths, &config, name, &positional, &mut result);
                 }
@@ -116,14 +124,58 @@ fn profile_args(
     args: &[&String],
     out: &mut BTreeSet<String>,
 ) {
-    let Some(name) = args.first() else {
-        out.extend(c.profiles.keys().cloned());
+    if cmd == "environment" {
+        if args.len() == 1 {
+            for n in c.profiles.keys() {
+                match args[0].as_str() {
+                    "create" if !n.contains(':') => {
+                        out.insert(format!("{n}:"));
+                    }
+                    "list" if !n.contains(':') => {
+                        out.insert(n.clone());
+                    }
+                    "rename" | "delete" if n.contains(':') => {
+                        out.insert(n.clone());
+                    }
+                    _ => {}
+                }
+            }
+        } else if args.first().is_some_and(|a| a.as_str() == "create") {
+            out.extend([
+                "--explicit-only".into(),
+                "--description".into(),
+                "--tools".into(),
+            ]);
+        } else if args.first().is_some_and(|a| a.as_str() == "delete") {
+            out.insert("--purge".into());
+        }
+        return;
+    }
+    if args.is_empty() || (cmd == "diff" && args.len() == 1) {
+        out.extend(
+            c.profiles
+                .iter()
+                .filter(|(_, p)| cmd != "bind" || !p.explicit_only)
+                .map(|(n, _)| n.clone()),
+        );
+        if !matches!(cmd, "rename" | "delete")
+            && let Ok(s) = c.resolve(paths, None)
+            && let Some(n) = s.profile
+        {
+            let parent = crate::config::parts(&n).0;
+            for key in c.profiles[parent].environments.keys() {
+                if cmd != "bind" || !c.profiles[parent].environments[key].explicit_only {
+                    out.insert(format!(":{key}"));
+                }
+            }
+        }
         if cmd == "login"
             && let Ok(s) = c.resolve(paths, None)
             && let Some(n) = s.profile
         {
             out.extend(
-                c.profiles[&n]
+                c.profile(&n)
+                    .unwrap()
                     .tools
                     .iter()
                     .filter(|id| can_login(id))
@@ -132,10 +184,41 @@ fn profile_args(
         }
         return;
     };
-    let Some(p) = c.profiles.get(*name) else {
+    let Ok(name) = c.qualify(paths, args[0]) else {
+        return;
+    };
+    let Ok(p) = c.profile(&name) else {
         return;
     };
     match (cmd, args.len()) {
+        ("set" | "unset", 1) => {
+            out.insert("description".into());
+            if p.parent_storage.is_some() {
+                out.extend(["explicit_only".into(), "color".into()]);
+            } else {
+                out.insert("default_environment".into());
+            }
+            for id in &p.tools {
+                if let Ok(t) = adapters::get(id) {
+                    out.extend(
+                        t.settings()
+                            .iter()
+                            .filter(|k| !p.inherited(id) || t.runtime_setting(k))
+                            .map(|k| format!("{id}.{k}")),
+                    );
+                }
+            }
+        }
+        ("set", 2) if args[1] == "default_environment" => {
+            out.extend(p.environments.keys().cloned())
+        }
+        ("set", 2) if args[1] == "explicit_only" => out.extend(["true".into(), "false".into()]),
+        ("isolate" | "inherit", _) => out.extend(
+            p.tools
+                .iter()
+                .filter(|id| p.inherited(id) == (cmd == "isolate") && !args.contains(id))
+                .cloned(),
+        ),
         ("add", 1) => out.extend(
             TOOLS
                 .iter()
@@ -146,7 +229,7 @@ fn profile_args(
         ("login", 1) => out.extend(p.tools.iter().filter(|id| can_login(id)).cloned()),
         ("share" | "unshare", 1 | 2) => {
             for id in &p.tools {
-                if args.get(1).is_some_and(|selected| *selected != id) {
+                if p.inherited(id) || args.get(1).is_some_and(|selected| *selected != id) {
                     continue;
                 }
                 let Ok(tool) = adapters::get(id) else {

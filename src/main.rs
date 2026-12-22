@@ -1,6 +1,7 @@
 mod adapters;
 mod completion;
 mod config;
+mod environment;
 mod execution;
 mod opencode;
 mod output;
@@ -23,7 +24,7 @@ use toml_edit::{Array, DocumentMut, value};
     version,
     about = "Switch developer identities",
     disable_help_subcommand = true,
-    override_help = "Switch developer identities\n\nUsage: guise <command>\n\n  use <profile>     Switch this shell\n  switch            Pick a profile\n  auto              Follow the current directory\n  off               Restore the original environment\n  status            Show the active identity\n  exec <name> -- …  Run once as a profile\n\n  Setup       init, activate, completions, login, opencode\n  Profiles    create, list, show, rename, add, remove, delete, share, unshare\n  Projects    bind, unbind, bindings, trust, untrust\n  Inspect     current, explain, env, doctor, which, shims, reshim\n\nRun guise <command> --help for details."
+    override_help = "Switch developer identities\n\nUsage: guise <command>\n\n  use <profile>     Switch this shell\n  switch            Pick a profile\n  auto              Follow the current directory\n  off               Restore the original environment\n  status            Show the active identity\n  exec <name> -- …  Run once as a profile\n\n  Setup       init, activate, completions, login, opencode\n  Profiles    create, list, show, rename, add, remove, delete, share, unshare\n  Targets     environment, set, unset, isolate, inherit, diff\n  Projects    bind, unbind, bindings, trust, untrust\n  Inspect     current, explain, env, doctor, which, shims, reshim\n\nRun guise <command> --help for details."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -78,6 +79,39 @@ enum Cmd {
         tools: Vec<String>,
         #[arg(long)]
         description: Option<String>,
+    },
+    /// Manage profile environments, e.g. work:staging
+    Environment {
+        #[command(subcommand)]
+        action: environment::Action,
+    },
+    /// Set tool.key, env.KEY, description or selection policy
+    Set {
+        target: String,
+        key: String,
+        value: String,
+    },
+    /// Remove a local setting
+    Unset {
+        target: String,
+        key: String,
+    },
+    /// Use independent storage for environment tools
+    Isolate {
+        target: String,
+        #[arg(required = true, value_delimiter = ',')]
+        tools: Vec<String>,
+    },
+    /// Use parent storage, keeping local runtime overrides
+    Inherit {
+        target: String,
+        #[arg(required = true, value_delimiter = ',')]
+        tools: Vec<String>,
+    },
+    /// Compare two targets or compare the active target with one other
+    Diff {
+        first: String,
+        second: Option<String>,
     },
     List {
         #[arg(long)]
@@ -163,7 +197,11 @@ fn provision(paths: &Paths, c: &Config, n: &str) -> Result<Vec<String>> {
     let mut changes = Vec::new();
     let p = c.profile(n)?;
     for id in &p.tools {
+        // Only gcloud has per-configuration setup within a shared root.
         let t = adapters::get(id)?;
+        if p.inherited(id) && !t.setup_inherited() {
+            continue;
+        }
         let ctx = t.context(paths, n, p)?;
         changes.extend(t.provision(&ctx)?);
     }
@@ -194,6 +232,10 @@ fn sharing(
     ensure!(
         p.tools.contains(tool),
         "{tool} is not enabled for {profile}"
+    );
+    ensure!(
+        !p.inherited(tool),
+        "manage inherited sharing on the parent profile"
     );
     let flag = format!("share_{resource}");
     ensure!(
@@ -244,8 +286,15 @@ fn editable_profile<'a>(doc: &'a mut DocumentMut, name: &str) -> &'a mut toml_ed
         }
     }
     expand(&mut doc["profiles"], true);
-    let profile = &mut doc["profiles"][name];
+    let (parent, env) = config::parts(name);
+    let profile = &mut doc["profiles"][parent];
     expand(profile, false);
+    if let Some(key) = env {
+        expand(&mut profile["environments"], true);
+        let target = &mut profile["environments"][key];
+        expand(target, false);
+        return target;
+    }
     profile
 }
 fn binding_path(paths: &Paths, input: Option<PathBuf>, allow_missing: bool) -> Result<PathBuf> {
@@ -276,6 +325,57 @@ fn mutate(paths: &Paths, c: &Config, mut doc: DocumentMut, cmd: Cmd) -> Result<(
     let mut prepare = None;
     let mut purge = vec![];
     let message = match cmd {
+        Cmd::Environment {
+            action:
+                environment::Action::Create {
+                    target,
+                    tools,
+                    description,
+                    explicit_only,
+                },
+        } => {
+            environment::create(&mut doc, c, &target, &tools, description, explicit_only)?;
+            prepare = Some(target.clone());
+            format!("Created {target}")
+        }
+        Cmd::Set {
+            ref target,
+            ref key,
+            ..
+        }
+        | Cmd::Unset {
+            ref target,
+            ref key,
+        } => {
+            let raw = if let Cmd::Set { ref value, .. } = cmd {
+                Some(value.as_str())
+            } else {
+                None
+            };
+            environment::setting(&mut doc, c, target, key, raw)?;
+            if matches!(key.as_str(), "gcloud.configuration" | "claude.config_dir") {
+                prepare = Some(target.clone());
+            }
+            format!("Updated {target} · {key}")
+        }
+        Cmd::Isolate {
+            ref target,
+            ref tools,
+        }
+        | Cmd::Inherit {
+            ref target,
+            ref tools,
+        } => {
+            environment::storage(
+                &mut doc,
+                c,
+                target,
+                tools,
+                matches!(cmd, Cmd::Isolate { .. }),
+            )?;
+            prepare = Some(target.clone());
+            format!("Updated {target} · {}", tools.join(", "))
+        }
         Cmd::Init => {
             let fallback = match c.settings.resolver {
                 config::Mode::Path => false,
@@ -348,7 +448,11 @@ fn mutate(paths: &Paths, c: &Config, mut doc: DocumentMut, cmd: Cmd) -> Result<(
                 ensure!(tools.contains(tool), "not enabled");
                 tools.retain(|x| x != tool);
             }
-            editable_profile(&mut doc, name)["tools"] = value(tools.iter().collect::<Array>());
+            if name.contains(':') {
+                environment::toggle(&mut doc, c, name, tool, matches!(cmd, Cmd::Add { .. }))?;
+            } else {
+                editable_profile(&mut doc, name)["tools"] = value(tools.iter().collect::<Array>());
+            }
             if matches!(cmd, Cmd::Add { .. }) {
                 format!("Added {tool} to {name}")
             } else {
@@ -357,30 +461,27 @@ fn mutate(paths: &Paths, c: &Config, mut doc: DocumentMut, cmd: Cmd) -> Result<(
         }
         Cmd::Rename { old, new } => {
             let profile = c.profile(&old)?;
-            config::name(&new)?;
-            ensure!(
-                !c.profiles.contains_key(&new),
-                "profile already exists: {new}"
-            );
-            let storage = profile.storage(&old);
-            editable_profile(&mut doc, &old);
-            let profiles = doc["profiles"].as_table_mut().context("invalid profiles")?;
-            let mut item = profiles.remove(&old).context("missing profile")?;
-            if storage == new {
-                item.as_table_mut()
-                    .context("invalid profile")?
-                    .remove("storage_id");
+            if old.contains(':') {
+                environment::rename_or_delete(&mut doc, c, &old, Some(&new))?;
             } else {
-                item["storage_id"] = value(storage);
-            }
-            profiles.insert(&new, item);
-            if c.default.as_ref() == Some(&old) {
-                doc["default"] = value(&new);
-            }
-            for (key, name) in &c.bindings {
-                if name == &old {
-                    doc["bindings"][key] = value(&new);
+                config::name(&new)?;
+                ensure!(
+                    !c.profiles.contains_key(&new),
+                    "profile already exists: {new}"
+                );
+                let storage = profile.storage(&old);
+                editable_profile(&mut doc, &old);
+                let profiles = doc["profiles"].as_table_mut().context("invalid profiles")?;
+                let mut item = profiles.remove(&old).context("missing profile")?;
+                if storage == new {
+                    item.as_table_mut()
+                        .context("invalid profile")?
+                        .remove("storage_id");
+                } else {
+                    item["storage_id"] = value(storage);
                 }
+                profiles.insert(&new, item);
+                environment::references(&mut doc, c, &old, Some(&new));
             }
             format!("Renamed {old} → {new}")
         }
@@ -389,8 +490,15 @@ fn mutate(paths: &Paths, c: &Config, mut doc: DocumentMut, cmd: Cmd) -> Result<(
             purge: requested,
         } => {
             let p = c.profile(&name)?;
+            ensure!(
+                p.environments.is_empty(),
+                "delete environments before deleting their profile"
+            );
             if requested {
                 for id in &p.tools {
+                    if p.inherited(id) {
+                        continue;
+                    }
                     let t = adapters::get(id)?;
                     let dir = t.context(paths, &name, p)?.dir;
                     ensure!(
@@ -423,17 +531,14 @@ fn mutate(paths: &Paths, c: &Config, mut doc: DocumentMut, cmd: Cmd) -> Result<(
                     );
                 }
             }
-            doc["profiles"]
-                .as_table_like_mut()
-                .context("invalid profiles")?
-                .remove(&name);
-            if c.default.as_ref() == Some(&name) {
-                doc.remove("default");
-            }
-            for (k, v) in &c.bindings {
-                if v == &name {
-                    doc["bindings"].as_table_like_mut().unwrap().remove(k);
-                }
+            if name.contains(':') {
+                environment::rename_or_delete(&mut doc, c, &name, None)?;
+            } else {
+                doc["profiles"]
+                    .as_table_like_mut()
+                    .context("invalid profiles")?
+                    .remove(&name);
+                environment::references(&mut doc, c, &name, None);
             }
             format!("Deleted {name}")
         }
@@ -534,10 +639,16 @@ fn details(
             } else {
                 output::auth_row(id, authenticated, email, adc);
             }
+            if p.parent_storage.is_some() {
+                output::tool_scope(p, id);
+            }
             output::shell_warnings(paths, t, &plan);
             continue;
         }
-        let mut info = json!({"directory":ctx.dir,"exists":exists,"diagnostic":t.diagnostic(&ctx),"authenticated":authenticated});
+        let mut info = json!({"storage":p.scope(id),"directory":ctx.dir,"exists":exists,"diagnostic":t.diagnostic(&ctx),"authenticated":authenticated});
+        if p.parent_storage.is_some() {
+            info["settings"] = json!(p.options.get(id));
+        }
         if matches!(auth, Some(adapters::AuthStatus::Configured)) {
             info["configured"] = json!(true);
         }
@@ -623,6 +734,15 @@ fn main() -> Result<()> {
     let write = matches!(
         cmd,
         Cmd::Init
+            | Cmd::Environment {
+                action: environment::Action::Create { .. }
+                    | environment::Action::Delete { .. }
+                    | environment::Action::Rename { .. }
+            }
+            | Cmd::Set { .. }
+            | Cmd::Unset { .. }
+            | Cmd::Isolate { .. }
+            | Cmd::Inherit { .. }
             | Cmd::Share {
                 profile: Some(_),
                 ..
@@ -642,10 +762,57 @@ fn main() -> Result<()> {
     let _lock = write.then(|| paths.lock()).transpose()?;
     let doc = paths.load()?;
     let c = Config::parse(&doc, &paths)?;
+    let mut cmd = match cmd {
+        Cmd::Environment {
+            action: environment::Action::Delete { target, purge },
+        } => {
+            let name = c.qualify(&paths, &target)?;
+            environment::split(&name)?;
+            Cmd::Delete { name, purge }
+        }
+        Cmd::Environment {
+            action: environment::Action::Rename { target, new },
+        } => {
+            let old = c.qualify(&paths, &target)?;
+            environment::split(&old)?;
+            Cmd::Rename { old, new }
+        }
+        other => other,
+    };
+    match &mut cmd {
+        Cmd::Environment {
+            action: environment::Action::Create { target, .. },
+        }
+        | Cmd::Set { target, .. }
+        | Cmd::Unset { target, .. }
+        | Cmd::Isolate { target, .. }
+        | Cmd::Inherit { target, .. }
+        | Cmd::Show { name: target }
+        | Cmd::Add { name: target, .. }
+        | Cmd::Remove { name: target, .. }
+        | Cmd::Share {
+            profile: Some(target),
+            ..
+        }
+        | Cmd::Unshare(Sharing {
+            profile: target, ..
+        })
+        | Cmd::Bind { name: target, .. } => {
+            *target = c.qualify(&paths, target)?;
+            if target.ends_with(':') && !matches!(cmd, Cmd::Bind { .. } | Cmd::Show { .. }) {
+                bail!("use the parent profile name to edit it");
+            }
+        }
+        _ => {}
+    }
     if write {
         return mutate(&paths, &c, doc, cmd);
     }
     match cmd {
+        Cmd::Environment {
+            action: environment::Action::List { profile },
+        } => environment::list(&c, profile.as_deref())?,
+        Cmd::Diff { first, second } => environment::diff(&paths, &c, &first, second.as_deref())?,
         Cmd::Opencode { .. } => opencode::resolve(&paths, &c)?,
         Cmd::Hook { shell, action, arg } => shell.hook(&paths, &c, &action, arg.as_deref())?,
         Cmd::Use { .. } | Cmd::Switch | Cmd::Auto | Cmd::Off => {

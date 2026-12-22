@@ -24,16 +24,25 @@ function guise
     switch "$argv[1]"
         case use switch auto off
             _guise_apply $argv
-        case rename
+        case rename environment
             @GUISE@ $argv; or return 1
+            if test "$argv[1]" = environment
+                set -e argv[1]
+                switch "$argv[1]"
+                    case delete
+                        _guise_apply deleted; or begin; _guise_apply clear; return 1; end
+                        return
+                    case create
+                        _guise_apply refresh
+                        return
+                    case rename
+                    case '*'
+                        return 0
+                end
+            end
             set -l names (string match -v -- -- $argv[2..-1])
             test (count $names) -eq 2; or return 0
-            if test "$GUISE_SESSION_OVERRIDE" = "$names[1]"
-                if not _guise_apply use "$names[2]"
-                    _guise_apply clear
-                    return 1
-                end
-            else if not _guise_apply refresh
+            if not _guise_apply renamed "$names[1],$names[2]"
                 _guise_apply clear
                 return 1
             end
@@ -43,7 +52,7 @@ function guise
                 _guise_apply clear
                 return 1
             end
-        case bind unbind trust untrust add remove init
+        case bind unbind trust untrust add remove init set unset isolate inherit
             @GUISE@ $argv; and _guise_apply refresh
         case '*'
             @GUISE@ $argv

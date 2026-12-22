@@ -181,9 +181,9 @@ Programs launched outside Guise can still use default credentials.
 and `gcloud auth list` for enabled tools. It reports local sign-in
 state, not whether a token still works. `unknown` means the check
 failed or the tool is unavailable. ADC presence is separate from CLI
-login. When Claude reports a signed-in email, Guise shows it in
-status output and in `details.tools.claude.email` with `--json`.
-Redact it before sharing status output. Guise never prints tokens.
+login. Claude and gcloud can report account email addresses in
+status output and in `details.tools.<tool>.email` with `--json`.
+Redact them before sharing status output. Guise never prints tokens.
 
 `guise current`, `guise status` and `guise list` accept `--json`.
 In status JSON, `details.tools.<tool>.authenticated` is `true`, `false`
@@ -218,6 +218,161 @@ Run `guise opencode --install` again after moving or upgrading Guise.
 Use `guise opencode --uninstall` to remove the plugin. It lives in
 `$XDG_CONFIG_HOME/opencode/plugins/guise.js` (default `~/.config` for
 `XDG_CONFIG_HOME`). No project files or credentials are copied.
+
+## Profile environments
+
+Use a profile for the person or team you're working as. Use an
+environment for the project, account or cluster you're targeting.
+You can switch GCP projects and AWS profiles without restarting
+Claude Code or signing in to Claude again.
+
+Use an environment-aware build before editing your config. Older
+binaries, including v0.4.0, cannot load the new fields. Upgrade
+all shells and shims that share the config first.
+
+Start with a new example profile. For an existing profile, skip
+`create` and use `guise add studio gcloud` for any missing tools.
+
+```bash
+guise create studio --tools claude,gcloud,aws,kubectl
+guise environment create studio:staging
+guise environment create studio:production --explicit-only
+guise set studio default_environment staging
+guise set studio:production color red
+
+guise set studio:staging gcloud.project studio-stage
+guise set studio:production gcloud.project studio-prod
+guise set studio:staging aws.profile engineering
+guise set studio:production aws.profile operations
+guise set studio:production aws.account 222222222222
+guise set studio:staging kubectl.context stage
+guise set studio:production kubectl.context prod
+```
+
+This selects existing native accounts and contexts. It doesn't
+create cloud resources, AWS profiles or Kubernetes contexts. Set
+them up in the directories shown by `guise show studio`. See the
+[cloud setup guide](docs/adapters.md#cloud-environments).
+
+```bash
+guise use studio                     # studio:staging
+guise diff :production               # compare without switching
+guise exec :production -- aws sts get-caller-identity
+guise use :production
+guise status --verify
+guise use studio:                    # parent alone, skip its default
+guise auto                           # follow directory bindings
+```
+
+Use `profile:environment` anywhere you select a target. The short
+form `:production` needs an active profile. A bare profile selects
+its default environment, if any, for `use`, `exec`, `login`, bindings
+and project files. Editing or showing a bare profile always addresses
+the parent itself. Guise never selects the last environment from
+another terminal.
+
+### Choose which tools share logins
+
+By default both projects use the same Google credential store.
+Switching projects only changes the CLI settings for new processes.
+To use independent credentials and ADC for production instead:
+
+```bash
+guise isolate studio:production gcloud
+guise login studio:production gcloud
+guise login studio:production gcloud --adc
+guise show studio:production
+```
+
+`isolate` takes one or more tools. It uses independent storage and
+only the settings defined on the environment. It never copies
+credentials from the parent. To share the parent store again:
+
+```bash
+guise inherit studio:production gcloud
+```
+
+This keeps the local project override and leaves the isolated data
+on disk. Use `guise unset studio:production gcloud.project` to remove
+the override. Native login, logout and configuration edits affect
+**every target using that store**. Run `guise show` with the full
+target before changing accounts. Separate directories don't prove
+isolation for keychains, external helpers or SDKs.
+
+### Configure environments in TOML
+
+The same model works in Guise's global config. This example keeps
+Claude and AWS storage shared but isolates production gcloud:
+
+```toml
+[profiles.studio]
+tools = ["claude", "gcloud", "aws"]
+default_environment = "staging"
+
+[profiles.studio.aws]
+region = "us-east-1"
+
+[profiles.studio.environments.staging.gcloud]
+project = "studio-stage"
+
+[profiles.studio.environments.staging.aws]
+profile = "engineering"
+
+[profiles.studio.environments.production]
+explicit_only = true
+color = "red"
+
+[profiles.studio.environments.production.gcloud]
+isolated = true
+project = "studio-prod"
+
+[profiles.studio.environments.production.aws]
+profile = "operations"
+account = "222222222222"
+
+[profiles.studio.environments.production.env]
+APP_ENV = "production"
+```
+
+- Run `guise init` after editing TOML. Environment `env` values
+  override parent values. Keep secrets out of config and arguments.
+- To give two environments separate Google logins without enabling
+  gcloud on the parent, pass `--tools gcloud` when creating each
+  environment. Run `guise login studio:staging gcloud` and repeat
+  with the production target.
+- Use `tools = ["codex"]` on an environment for an independent tool
+  or `disabled = ["aws"]` to exclude a parent tool. Other tools
+  remain inherited. Use `guise add` and `guise remove` with a full
+  target to enable or disable tools. Manage inherited resource
+  sharing on the parent, not on the environment.
+- `explicit_only` rejects automatic activation by defaults, bindings
+  and trusted project files. It doesn't enforce cloud permissions.
+  With the status line enabled, selecting an environment in a
+  terminal also shows its name. Colors: red, yellow, green, blue,
+  cyan or magenta.
+- Bind with `guise bind studio:staging ~/src/studio` or use
+  `profile = "studio:staging"` in a trusted project file. Project
+  files cannot define environments or settings.
+- Shell hooks export `GUISE_ACTIVE_PROFILE`, `GUISE_ACTIVE_TARGET`
+  and, when selected, `GUISE_ACTIVE_ENVIRONMENT`. Use the target
+  to preserve the full selection in scripts. Reload existing shell
+  hooks after upgrading.
+- `guise diff` compares configured tool settings and storage, not
+  remote identities. Environment variable values are redacted.
+  `guise status --verify` may contact cloud services.
+
+### Manage environments
+
+```bash
+guise environment list studio
+guise environment rename studio:staging test
+guise environment delete studio:test
+```
+
+Renaming preserves storage and updates global references. Update
+and re-trust project files separately. Deletion keeps tool data
+unless you confirm `--purge`, which only considers enabled isolated
+tools. Remove environments before deleting their parent.
 
 ## Additional adapters
 
@@ -359,7 +514,7 @@ enforcement, invoke Guise **inside** the task:
 
 ```toml
 [tasks.identity]
-run = 'guise exec "${GUISE_ACTIVE_PROFILE:?select a profile}" -- gcloud auth list'
+run = 'guise exec "${GUISE_ACTIVE_TARGET:?select a profile}" -- gcloud auth list'
 ```
 
 Running `guise exec work -- mise run identity` sets the profile for
