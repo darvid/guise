@@ -397,7 +397,7 @@ Check that the binary available **inside the agent** supports
 `guise verify --help`. Older releases without that command cannot
 perform the checks. Review the
 [skill source](https://github.com/darvid/guise/tree/main/skills/guise)
-and the [Vercel Skills CLI](https://github.com/vercel-labs/skills)
+and the [Skills CLI](https://github.com/vercel-labs/skills)
 before installation. Pick one command:
 
 ```bash
