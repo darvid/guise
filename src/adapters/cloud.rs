@@ -142,11 +142,6 @@ impl Adapter for Aws {
         {
             return None;
         }
-        if c.option("account")
-            .is_some_and(|expected| expected != account)
-        {
-            return Some(AuthStatus::Mismatch(account.into()));
-        }
         Some(AuthStatus::Verified(account.into()))
     }
 }

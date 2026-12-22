@@ -4,6 +4,7 @@ use crate::{
     execution,
 };
 use anyhow::Result;
+use serde_json::json;
 use std::{
     env,
     io::{self, IsTerminal},
@@ -233,8 +234,32 @@ pub fn tool_scope(p: &crate::config::Profile, id: &str) {
     }
     println!("    {}", style("2", &values.join(" · ")));
 }
-pub fn show(paths: &Paths, c: &Config, n: &str) -> Result<()> {
+pub fn show(paths: &Paths, c: &Config, n: &str, json_output: bool) -> Result<()> {
     let p = c.profile(n)?;
+    if json_output {
+        let mut tools = serde_json::Map::new();
+        for id in &p.tools {
+            let ctx = adapters::get(id)?.context(paths, n, p)?;
+            tools.insert(
+                id.clone(),
+                json!({
+                    "storage":p.scope(id), "directory":ctx.dir, "exists":ctx.dir.is_dir(),
+                    "settings":p.options.get(id).cloned().unwrap_or_default()
+                }),
+            );
+        }
+        let (profile, environment) = crate::config::parts(n);
+        println!(
+            "{}",
+            json!({
+                "schema_version":1, "target":n, "profile":profile,
+                "environment":environment, "default_environment":p.default_environment,
+                "explicit_only":p.explicit_only, "tools":tools,
+                "environment_keys":p.env.keys().collect::<Vec<_>>()
+            })
+        );
+        return Ok(());
+    }
     println!("{}", style("1", n));
     if let Some(desc) = &p.description {
         println!("  {desc}");
@@ -292,11 +317,17 @@ pub fn explain(paths: &Paths, c: &Config, s: &Selection) -> Result<()> {
     Ok(())
 }
 pub fn shell_warnings(paths: &Paths, tool: &dyn adapters::Adapter, plan: &adapters::Plan) {
+    for warning in shell_issues(paths, tool, plan) {
+        eprintln!("! {warning}");
+    }
+}
+fn shell_issues(paths: &Paths, tool: &dyn adapters::Adapter, plan: &adapters::Plan) -> Vec<String> {
+    let mut issues = vec![];
     let bin = tool.executables()[0];
     if !execution::shell_uses_shim(paths, bin) {
-        eprintln!(
-            "! PATH bypasses the Guise {bin} shim · check shell activation and run guise reshim"
-        );
+        issues.push(format!(
+            "PATH bypasses the Guise {bin} shim · check shell activation and run guise reshim"
+        ));
     }
     let drift: Vec<_> = tool
         .keys()
@@ -309,51 +340,76 @@ pub fn shell_warnings(paths: &Paths, tool: &dyn adapters::Adapter, plan: &adapte
         })
         .collect();
     if !drift.is_empty() {
-        eprintln!(
-            "! {bin} shell differs from profile: {} · reapply the profile",
+        issues.push(format!(
+            "{bin} shell differs from profile: {} · reapply the profile",
             drift.join(", ")
-        );
+        ));
     }
+    issues
 }
-pub fn doctor(paths: &Paths, c: &Config, s: &Selection) -> Result<()> {
-    status(paths, s);
+pub fn doctor(paths: &Paths, c: &Config, s: &Selection, json_output: bool) -> Result<()> {
+    let mut rows = vec![];
+    let mut warnings = vec![];
+    let mut row = |key: &str, value: &str| {
+        if json_output {
+            rows.push(json!({"key":key,"value":value}));
+        } else {
+            row(key, value);
+        }
+    };
+    let mut warn = |message: String| {
+        if json_output {
+            warnings.push(message);
+        } else {
+            println!("! {message}");
+        }
+    };
+    if !json_output {
+        status(paths, s);
+    }
     let plan = c.plan(paths, s)?;
     if let Some(name) = &s.profile {
         for id in &c.profile(name)?.tools {
-            shell_warnings(paths, adapters::get(id)?, &plan);
+            for issue in shell_issues(paths, adapters::get(id)?, &plan) {
+                if json_output {
+                    warn(issue);
+                } else {
+                    eprintln!("! {issue}");
+                }
+            }
         }
     }
     if let Some(reason) = plan.fallback_risk {
-        println!("! {reason}");
+        warn(reason);
     }
     let shell = env::var("GUISE_SHELL").unwrap_or_else(|_| "not activated".into());
     row("shell", &shell);
     for k in c.bindings.keys() {
         let dir = paths.expand(Path::new(k))?;
         if !dir.is_dir() {
-            println!(
-                "! Missing bound directory: {} · remove with guise unbind",
+            warn(format!(
+                "Missing bound directory: {} · remove with guise unbind",
                 path(paths, &dir)
-            );
+            ));
         }
     }
     if matches!(s.source.as_str(), "session" | "disabled")
         && let Err(e) = c.automatic(paths)
     {
-        println!("! Automatic selection: {e}");
+        warn(format!("Automatic selection: {e}"));
     }
     let active = env::var("GUISE_ACTIVE_TARGET")
         .or_else(|_| env::var("GUISE_ACTIVE_PROFILE"))
         .ok();
     if active.as_deref().is_some_and(|n| c.profile(n).is_err()) {
-        println!("! Shell references a deleted profile · run guise auto");
+        warn("Shell references a deleted profile · run guise auto".into());
     } else if active != s.profile {
-        println!("! Shell profile is out of date");
+        warn("Shell profile is out of date".into());
     }
     if paths.file.is_file() {
         row("config", &path(paths, &paths.file));
     } else {
-        println!("! Missing config · run `guise init`");
+        warn("Missing config · run `guise init`".into());
     }
     let mise = execution::mise(paths)?;
     row(
@@ -374,8 +430,8 @@ pub fn doctor(paths: &Paths, c: &Config, s: &Selection) -> Result<()> {
         },
     );
     if missing_required {
-        println!("! {}", execution::missing_mise(paths));
-    } else if c.settings.resolver == Mode::Auto && mise.is_none() {
+        warn(execution::missing_mise(paths));
+    } else if c.settings.resolver == Mode::Auto && mise.is_none() && !json_output {
         println!("  Optional install: {}", execution::MISE_INSTALL);
     }
     if env::split_paths(&env::var_os("PATH").unwrap_or_default())
@@ -383,21 +439,23 @@ pub fn doctor(paths: &Paths, c: &Config, s: &Selection) -> Result<()> {
         .as_ref()
         != Some(&paths.shims)
     {
-        println!("! Guise shims are not first on PATH");
+        warn("Guise shims are not first on PATH".into());
     }
     for bin in execution::bins(c) {
         if !paths.shims.join(bin).is_file() {
-            println!("! Missing {bin} shim · run `guise reshim`");
+            warn(format!("Missing {bin} shim · run `guise reshim`"));
         }
         if missing_required {
             continue;
         }
         match execution::resolve(paths, c, bin) {
             Ok(p) => row(bin, &path(paths, &p)),
-            Err(e) => println!("! {e}"),
+            Err(e) => warn(e.to_string()),
         }
     }
-    println!("\n{}", style("2", "Profiles · authentication not checked"));
+    if !json_output {
+        println!("\n{}", style("2", "Profiles · authentication not checked"));
+    }
     for (n, p) in &c.profiles {
         for id in &p.tools {
             let t = adapters::get(id)?;
@@ -412,18 +470,24 @@ pub fn doctor(paths: &Paths, c: &Config, s: &Selection) -> Result<()> {
                 use std::os::unix::fs::PermissionsExt;
                 let mode = ctx.dir.metadata()?.permissions().mode() & 0o777;
                 if mode & 0o077 != 0 {
-                    println!(
-                        "! {} has mode {mode:04o} · expected 0700",
+                    warn(format!(
+                        "{} has mode {mode:04o} · expected 0700",
                         path(paths, &ctx.dir)
-                    );
+                    ));
                 }
                 for spec in t.resources() {
                     if let Err(e) = adapters::check_share(&ctx, spec) {
-                        println!("! {n} · {id} {}: {e}", spec.name);
+                        warn(format!("{n} · {id} {}: {e}", spec.name));
                     }
                 }
             }
         }
+    }
+    if json_output {
+        println!(
+            "{}",
+            json!({"schema_version":1,"target":s.profile,"source":s.source,"authentication_checked":false,"checks":rows,"warnings":warnings})
+        );
     }
     Ok(())
 }

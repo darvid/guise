@@ -29,7 +29,7 @@ impl ContextData<'_> {
             .and_then(toml::Value::as_bool)
             .unwrap_or(false)
     }
-    fn option(&self, key: &str) -> Option<&str> {
+    pub(crate) fn option(&self, key: &str) -> Option<&str> {
         self.options?.get(key)?.as_str()
     }
 }
@@ -38,7 +38,6 @@ pub enum AuthStatus {
     SignedOut,
     Configured,
     Verified(String),
-    Mismatch(String),
 }
 
 pub trait Adapter: Sync {
@@ -675,14 +674,17 @@ impl Adapter for Gcloud {
         if rows.is_empty() {
             return Some(AuthStatus::SignedOut);
         }
-        rows.iter()
-            .find(|r| r["status"] == "ACTIVE")
-            .map(|r| AuthStatus::SignedIn {
-                email: r["account"]
-                    .as_str()
-                    .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
-                    .map(str::to_owned),
-            })
+        let mut active = rows.iter().filter(|r| r["status"] == "ACTIVE");
+        let r = active.next()?;
+        if active.next().is_some() {
+            return None;
+        }
+        Some(AuthStatus::SignedIn {
+            email: r["account"]
+                .as_str()
+                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                .map(str::to_owned),
+        })
     }
     fn adc_present(&self, c: &ContextData) -> Option<bool> {
         Some(Self::adc(c).is_file())

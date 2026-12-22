@@ -17,8 +17,12 @@ mod hardening;
 mod opencode;
 #[path = "cli/rename.rs"]
 mod rename;
+#[path = "cli/skill.rs"]
+mod skill;
 #[path = "cli/statusline.rs"]
 mod statusline;
+#[path = "cli/verification.rs"]
+mod verification;
 const GUISE: &str = env!("CARGO_BIN_EXE_guise");
 struct Home(TempDir);
 fn success(out: Output) -> String {
