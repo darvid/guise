@@ -102,6 +102,19 @@ For completions alone, without switching hooks, use
 `guise completions fish | source`, `eval "$(guise completions bash)"`
 or `eval "$(guise completions zsh)"` instead.
 
+### Optional: install the coding agent skill
+
+Teach Claude Code, Codex, OpenCode or Pi to select Guise profiles
+and verify accounts. Install the skill for your user account:
+
+```bash
+npx skills add darvid/guise -g
+```
+
+Check the destinations before confirming, especially if you use
+isolated Claude profiles. See [Coding agent skill](#coding-agent-skill)
+for profile-specific and project-local setup.
+
 ### Directory status line
 
 To show the profile and enabled tools when changing directories,
@@ -388,8 +401,11 @@ and the [Vercel Skills CLI](https://github.com/vercel-labs/skills)
 before installation. Pick one command:
 
 ```bash
-# Install for this repository
-npx skills add darvid/guise --skill guise
+# Install for your user account across projects
+npx skills add darvid/guise -g
+
+# Or install only for this repository
+npx skills add darvid/guise
 
 # Or install for selected agents at user scope
 bunx skills add darvid/guise --skill guise -g -a claude-code -a codex -a pi
