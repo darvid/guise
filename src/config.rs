@@ -144,8 +144,22 @@ pub enum Policy {
     Deny,
     Passthrough,
 }
-#[derive(Deserialize)]
+mod environments;
+pub use environments::parts;
+
+#[derive(Deserialize, Default)]
 pub struct Profile {
+    #[serde(default)]
+    pub environments: BTreeMap<String, environments::Environment>,
+    pub default_environment: Option<String>,
+    #[serde(skip)]
+    pub parent_storage: Option<String>,
+    #[serde(skip)]
+    pub isolated: std::collections::BTreeSet<String>,
+    #[serde(skip)]
+    pub explicit_only: bool,
+    #[serde(skip)]
+    pub color: Option<String>,
     #[serde(default)]
     pub tools: Vec<String>,
     #[serde(default)]
@@ -175,7 +189,7 @@ pub struct Config {
 }
 impl Config {
     pub fn parse(doc: &DocumentMut, paths: &Paths) -> Result<Self> {
-        let c: Self = toml::from_str(&doc.to_string()).map_err(|_| {
+        let mut c: Self = toml::from_str(&doc.to_string()).map_err(|_| {
             anyhow::anyhow!("invalid configuration schema; check settings and profile fields")
         })?;
         ensure!(c.schema_version == 1, "unsupported schema version");
@@ -191,6 +205,7 @@ impl Config {
                 "profile name {storage} is reserved for existing tool storage"
             );
         }
+        c.expand_environments()?;
         for (n, p) in &c.profiles {
             for key in p.options.keys() {
                 adapters::get(key)?;
@@ -208,6 +223,9 @@ impl Config {
             for tool in TOOLS {
                 if p.tools.iter().any(|id| id == tool.id()) || p.options.contains_key(tool.id()) {
                     let ctx = tool.context(paths, n, p)?;
+                    if p.inherited(tool.id()) {
+                        continue;
+                    }
                     let dir = ctx.dir.canonicalize().unwrap_or(ctx.dir);
                     ensure!(
                         !dirs.iter().any(
@@ -221,7 +239,7 @@ impl Config {
         }
         let mut seen = std::collections::HashSet::new();
         for (path, n) in &c.bindings {
-            c.profile(n)?;
+            c.automatic_target(n)?;
             let path = paths.expand(Path::new(path))?;
             ensure!(
                 seen.insert(path.canonicalize().unwrap_or(path)),
@@ -229,42 +247,38 @@ impl Config {
             );
         }
         if let Some(n) = &c.default {
-            c.profile(n)?;
+            c.automatic_target(n)?;
         }
         Ok(c)
     }
     pub fn profile(&self, n: &str) -> Result<&Profile> {
         self.profiles
-            .get(n)
+            .get(
+                n.strip_suffix(':')
+                    .filter(|s| !s.contains(':'))
+                    .unwrap_or(n),
+            )
             .with_context(|| format!("unknown profile: {n}"))
     }
     pub fn resolve(&self, paths: &Paths, explicit: Option<&str>) -> Result<Selection> {
-        let selected = |n: &str, source: &str| -> Result<Selection> {
-            self.profile(n)?;
-            Ok(Selection {
-                profile: Some(n.into()),
-                source: source.into(),
-            })
-        };
         if let Some(n) = explicit {
-            return selected(n, "explicit");
+            let full = self.qualify(paths, n)?;
+            return self.select(&full, "explicit");
         }
         if env::var_os("GUISE_SESSION_DISABLED").is_some() {
             return Ok(Selection::none("disabled"));
         }
         if let Some(n) = env::var_os("GUISE_SESSION_OVERRIDE") {
-            return selected(n.to_str().context("invalid session override")?, "session")
+            return self
+                .select(n.to_str().context("invalid session override")?, "session")
                 .context("invalid shell override · run guise auto or guise off");
         }
         self.automatic(paths)
     }
     pub fn automatic(&self, paths: &Paths) -> Result<Selection> {
         let selected = |n: &str, source: &str| -> Result<Selection> {
-            self.profile(n)?;
-            Ok(Selection {
-                profile: Some(n.into()),
-                source: source.into(),
-            })
+            self.automatic_target(n)?;
+            self.select(n, source)
         };
         let cwd = env::current_dir()?.canonicalize()?;
         if let Some((file, hash, n)) = project(&cwd)? {
@@ -358,7 +372,7 @@ pub fn trust(paths: &Paths, c: &Config, enable: bool) -> Result<()> {
         project(&env::current_dir()?.canonicalize()?)?.context("no guise.toml found")?;
     let mut map = trust_map(paths)?;
     if enable {
-        c.profile(&n)?;
+        c.automatic_target(&n)?;
         map.insert(file.clone(), hash);
     } else {
         map.remove(&file);

@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
-use std::{env, fmt::Write};
+use std::{env, fmt::Write, io::IsTerminal};
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
 pub enum Shell {
     Bash,
@@ -89,7 +89,10 @@ impl Shell {
     }
     pub fn hook(self, paths: &Paths, c: &Config, action: &str, arg: Option<&str>) -> Result<()> {
         let mut out = String::new();
-        ensure!(action == "use" || arg.is_none(), "unexpected argument");
+        ensure!(
+            matches!(action, "use" | "renamed") || arg.is_none(),
+            "unexpected argument"
+        );
         let s = match action {
             "use" | "switch" => {
                 let n = if action == "switch" {
@@ -104,8 +107,13 @@ impl Shell {
                     arg.context("usage: guise use PROFILE")?
                 };
                 self.assign(&mut out, "GUISE_SESSION_DISABLED", None);
-                self.assign(&mut out, "GUISE_SESSION_OVERRIDE", Some(n));
-                c.resolve(paths, Some(n))?
+                let selected = c.resolve(paths, Some(n))?;
+                self.assign(
+                    &mut out,
+                    "GUISE_SESSION_OVERRIDE",
+                    selected.profile.as_deref(),
+                );
+                selected
             }
             "off" | "auto" | "clear" => {
                 self.assign(&mut out, "GUISE_SESSION_OVERRIDE", None);
@@ -125,11 +133,35 @@ impl Shell {
                 }
             }
             "deleted"
-                if env::var("GUISE_SESSION_OVERRIDE")
-                    .is_ok_and(|n| !c.profiles.contains_key(&n)) =>
+                if env::var("GUISE_SESSION_OVERRIDE").is_ok_and(|n| c.profile(&n).is_err()) =>
             {
                 self.assign(&mut out, "GUISE_SESSION_OVERRIDE", None);
                 c.automatic(paths)?
+            }
+            "renamed" => {
+                let (old, new) = arg
+                    .and_then(|v| v.split_once(','))
+                    .context("expected old,new")?;
+                if let Ok(current) = env::var("GUISE_SESSION_OVERRIDE") {
+                    let (parent, environment) = crate::config::parts(&current);
+                    let renamed = if parent == old {
+                        Some(format!("{new}{}", &current[parent.len()..]))
+                    } else if environment.is_some()
+                        && (current == old || old.strip_prefix(':') == environment)
+                    {
+                        Some(format!("{parent}:{new}"))
+                    } else {
+                        None
+                    };
+                    if let Some(target) = renamed {
+                        self.assign(&mut out, "GUISE_SESSION_OVERRIDE", Some(&target));
+                        c.resolve(paths, Some(&target))?
+                    } else {
+                        c.resolve(paths, None)?
+                    }
+                } else {
+                    c.resolve(paths, None)?
+                }
             }
             "deleted" | "refresh" | "chdir" => c.resolve(paths, None)?,
             _ => bail!("invalid shell action"),
@@ -166,7 +198,18 @@ impl Shell {
         for k in &keys {
             self.assign(&mut out, k, plan.set.get(k).map(String::as_str));
         }
-        self.assign(&mut out, "GUISE_ACTIVE_PROFILE", s.profile.as_deref());
+        let target = s.profile.as_deref();
+        self.assign(&mut out, "GUISE_ACTIVE_TARGET", target);
+        self.assign(
+            &mut out,
+            "GUISE_ACTIVE_PROFILE",
+            target.map(|n| crate::config::parts(n).0),
+        );
+        self.assign(
+            &mut out,
+            "GUISE_ACTIVE_ENVIRONMENT",
+            target.and_then(|n| crate::config::parts(n).1),
+        );
         self.assign(
             &mut out,
             "GUISE_MANAGED_ENV",
@@ -183,9 +226,16 @@ impl Shell {
                 Self::Zsh => "zsh",
             }),
         );
-        if action == "chdir"
-            && let Some(name) = s.profile.as_deref()
-            && env::var("GUISE_ACTIVE_PROFILE").ok().as_deref() != Some(name)
+        if let Some(name) = s.profile.as_deref()
+            && (action == "chdir"
+                || (matches!(action, "use" | "switch" | "auto")
+                    && crate::config::parts(name).1.is_some()
+                    && std::io::stderr().is_terminal()))
+            && env::var("GUISE_ACTIVE_TARGET")
+                .or_else(|_| env::var("GUISE_ACTIVE_PROFILE"))
+                .ok()
+                .as_deref()
+                != Some(name)
             && statusline_enabled(c.settings.statusline)
         {
             let tools = &c.profile(name)?.tools;
@@ -201,7 +251,8 @@ impl Shell {
                 }
                 _ => s.source.clone(),
             };
-            let line = crate::output::statusline(name, &reason, &list);
+            let line =
+                crate::output::statusline(name, &reason, &list, c.profile(name)?.color.as_deref());
             // Print from the shell after applying the plan, not into the hook's code stream.
             writeln!(out, "printf '%s\\n' {} >&2", self.quote(&line))?;
         }

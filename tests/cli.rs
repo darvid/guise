@@ -9,6 +9,8 @@ use tempfile::TempDir;
 mod adapters;
 #[path = "cli/completion.rs"]
 mod completion;
+#[path = "cli/environments.rs"]
+mod environments;
 #[path = "cli/hardening.rs"]
 mod hardening;
 #[path = "cli/opencode.rs"]

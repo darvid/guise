@@ -31,22 +31,28 @@ _guise_refresh() {
 guise() {
   case "${1-}" in
     use|switch|auto|off) _guise_apply "$@" ;;
-    rename)
+    rename|environment)
       @GUISE@ "$@" || return
+      if [ "$1" = environment ]; then
+        shift
+        case "${1-}" in
+          list) return 0 ;;
+          delete) _guise_apply deleted || { _guise_apply clear; return 1; }; return ;;
+          create) _guise_apply refresh; return ;;
+          rename) ;;
+          *) return 0 ;;
+        esac
+      fi
       shift
       if [ "${1-}" = -- ]; then shift; fi
       [ "$#" -ge 2 ] || return 0
-      if [ "${GUISE_SESSION_OVERRIDE-}" = "$1" ]; then
-        _guise_apply use "${3-$2}" || { _guise_apply clear; return 1; }
-      else
-        _guise_apply refresh || { _guise_apply clear; return 1; }
-      fi
+      _guise_apply renamed "$1,${3-$2}" || { _guise_apply clear; return 1; }
       ;;
     delete)
       @GUISE@ "$@" || return
       _guise_apply deleted || { _guise_apply clear; return 1; }
       ;;
-    bind|unbind|trust|untrust|add|remove|init) @GUISE@ "$@" && _guise_apply refresh ;;
+    bind|unbind|trust|untrust|add|remove|init|set|unset|isolate|inherit) @GUISE@ "$@" && _guise_apply refresh ;;
     *) @GUISE@ "$@" ;;
   esac
 }

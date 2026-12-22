@@ -48,6 +48,12 @@ pub trait Adapter: Sync {
     fn settings(&self) -> &'static [&'static str] {
         &[]
     }
+    fn setup_inherited(&self) -> bool {
+        false
+    }
+    fn runtime_setting(&self, key: &str) -> bool {
+        self.settings().contains(&key)
+    }
     fn directory(&self, paths: &Paths, n: &str) -> PathBuf;
     fn resources(&self) -> &'static [Resource] {
         &[]
@@ -103,8 +109,8 @@ pub trait Adapter: Sync {
             }
         }
         let mut ctx = ContextData {
-            dir: self.directory(paths, p.storage(n)),
-            storage: p.storage(n),
+            dir: self.directory(paths, p.tool_storage(n, self.id())),
+            storage: p.tool_storage(n, self.id()),
             home: &paths.home,
             profile: n,
             enabled: &p.tools,
@@ -355,9 +361,18 @@ impl Plan {
             self.keys().cloned().collect::<Vec<_>>().join(":"),
         );
         if let Some(n) = profile {
-            cmd.env("GUISE_ACTIVE_PROFILE", n);
+            let (profile, environment) = crate::config::parts(n);
+            cmd.env("GUISE_ACTIVE_PROFILE", profile)
+                .env("GUISE_ACTIVE_TARGET", n);
+            if let Some(e) = environment {
+                cmd.env("GUISE_ACTIVE_ENVIRONMENT", e);
+            } else {
+                cmd.env_remove("GUISE_ACTIVE_ENVIRONMENT");
+            }
         } else {
-            cmd.env_remove("GUISE_ACTIVE_PROFILE");
+            cmd.env_remove("GUISE_ACTIVE_PROFILE")
+                .env_remove("GUISE_ACTIVE_TARGET")
+                .env_remove("GUISE_ACTIVE_ENVIRONMENT");
         }
     }
 }
@@ -371,6 +386,9 @@ impl Adapter for Claude {
     }
     fn settings(&self) -> &'static [&'static str] {
         &["config_dir"]
+    }
+    fn runtime_setting(&self, _: &str) -> bool {
+        false
     }
     fn opt_in(&self) -> bool {
         false
@@ -490,7 +508,7 @@ impl Gcloud {
         c.option("configuration")
             .map(str::to_owned)
             .unwrap_or_else(|| {
-                let n = c.storage.replace('_', "-");
+                let n = c.storage.replace(['_', '.'], "-");
                 if n.starts_with(|x: char| x.is_ascii_digit()) {
                     format!("guise-{n}")
                 } else {
@@ -508,6 +526,9 @@ impl Gcloud {
     }
 }
 impl Adapter for Gcloud {
+    fn setup_inherited(&self) -> bool {
+        true
+    }
     fn protected(&self) -> &'static [&'static str] {
         &[
             "credentials.db",
@@ -531,13 +552,22 @@ impl Adapter for Gcloud {
         &["gcloud"]
     }
     fn settings(&self) -> &'static [&'static str] {
-        &["project", "configuration"]
+        &[
+            "project",
+            "configuration",
+            "account",
+            "region",
+            "zone",
+            "impersonate",
+        ]
     }
     fn keys(&self) -> &'static [&'static str] {
         &[
             "CLOUDSDK_CONFIG",
             "CLOUDSDK_ACTIVE_CONFIG_NAME",
             "CLOUDSDK_CORE_ACCOUNT",
+            "CLOUDSDK_COMPUTE_REGION",
+            "CLOUDSDK_COMPUTE_ZONE",
             "CLOUDSDK_CORE_PROJECT",
             "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
             "CLOUDSDK_AUTH_ACCESS_TOKEN",
@@ -589,8 +619,16 @@ impl Adapter for Gcloud {
             c.dir.to_str().context("non-UTF8 gcloud path")?,
         );
         p.put("CLOUDSDK_ACTIVE_CONFIG_NAME", &Self::configuration(c));
-        if let Some(project) = c.option("project") {
-            p.put("CLOUDSDK_CORE_PROJECT", project);
+        for (key, var) in [
+            ("project", "CLOUDSDK_CORE_PROJECT"),
+            ("account", "CLOUDSDK_CORE_ACCOUNT"),
+            ("region", "CLOUDSDK_COMPUTE_REGION"),
+            ("zone", "CLOUDSDK_COMPUTE_ZONE"),
+            ("impersonate", "CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT"),
+        ] {
+            if let Some(v) = c.option(key) {
+                p.put(var, v);
+            }
         }
         if adc.try_exists()? {
             ensure!(adc.is_file(), "invalid ADC file");
@@ -624,7 +662,7 @@ impl Adapter for Gcloud {
                 "auth",
                 "list",
                 "--filter=status:ACTIVE",
-                "--format=json(status)",
+                "--format=json(status,account)",
                 "--quiet",
             ])
             .env("CLOUDSDK_CORE_DISABLE_USAGE_REPORTING", "true")
@@ -638,8 +676,13 @@ impl Adapter for Gcloud {
             return Some(AuthStatus::SignedOut);
         }
         rows.iter()
-            .any(|r| r["status"] == "ACTIVE")
-            .then_some(AuthStatus::SignedIn { email: None })
+            .find(|r| r["status"] == "ACTIVE")
+            .map(|r| AuthStatus::SignedIn {
+                email: r["account"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                    .map(str::to_owned),
+            })
     }
     fn adc_present(&self, c: &ContextData) -> Option<bool> {
         Some(Self::adc(c).is_file())

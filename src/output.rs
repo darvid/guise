@@ -53,7 +53,7 @@ fn shorten_path(path: &str) -> String {
     format!("{prefix}{suffix}")
 }
 
-pub fn statusline(name: &str, reason: &str, tools: &str) -> String {
+pub fn statusline(name: &str, reason: &str, tools: &str, color: Option<&str>) -> String {
     // The hook's stdout is captured for evaluation; the line goes to stderr.
     let terminal = io::stderr().is_terminal();
     let paint = |code, text| style_for(terminal, code, text);
@@ -61,7 +61,17 @@ pub fn statusline(name: &str, reason: &str, tools: &str) -> String {
         "{}  {} {} {} {}",
         paint("2", "guise"),
         paint("36", "→"),
-        paint("1;36", name),
+        paint(
+            match color {
+                Some("red") => "1;31",
+                Some("green") => "1;32",
+                Some("yellow") => "1;33",
+                Some("blue") => "1;34",
+                Some("magenta") => "1;35",
+                _ => "1;36",
+            },
+            name
+        ),
         paint("2", &format!("({reason})  ·  tools:")),
         paint("32", tools),
     )
@@ -153,7 +163,10 @@ pub fn sharing(c: &Config, paths: &Paths) -> Result<()> {
                 heading = true;
                 printed = true;
             }
-            println!("  {id}");
+            println!(
+                "  {id}{}",
+                if p.inherited(id) { " · inherited" } else { "" }
+            );
             for field in fields {
                 let resource = field.name;
                 let key = format!("share_{resource}");
@@ -185,7 +198,7 @@ pub fn list(c: &Config, paths: &Paths) {
     let active = c.resolve(paths, None).ok().and_then(|s| s.profile);
     let width = c.profiles.keys().map(String::len).max().unwrap_or_default();
     for (n, p) in &c.profiles {
-        let mark = if active.as_ref() == Some(n) {
+        let mark = if active.as_deref().map(|s| s.trim_end_matches(':')) == Some(n) {
             style("32", "●")
         } else {
             " ".into()
@@ -193,9 +206,32 @@ pub fn list(c: &Config, paths: &Paths) {
         if p.tools.is_empty() {
             println!("{mark} {n}");
         } else {
-            println!("{mark} {n:width$}  {}", style("2", &p.tools.join(" · ")));
+            let (parent, key) = crate::config::parts(n);
+            let label = if p.explicit_only {
+                "  explicit only"
+            } else if key.is_some() && c.profiles[parent].default_environment.as_deref() == key {
+                "  default"
+            } else {
+                ""
+            };
+            println!(
+                "{mark} {n:width$}  {}{}",
+                style("2", &p.tools.join(" · ")),
+                label
+            );
         }
     }
+}
+pub fn tool_scope(p: &crate::config::Profile, id: &str) {
+    let mut values = vec![p.scope(id).to_string()];
+    if let Some(opts) = p.options.get(id) {
+        for (key, value) in opts {
+            if let Some(v) = value.as_str() {
+                values.push(format!("{key}={v}"));
+            }
+        }
+    }
+    println!("    {}", style("2", &values.join(" · ")));
 }
 pub fn show(paths: &Paths, c: &Config, n: &str) -> Result<()> {
     let p = c.profile(n)?;
@@ -206,6 +242,9 @@ pub fn show(paths: &Paths, c: &Config, n: &str) -> Result<()> {
     for id in &p.tools {
         let ctx = adapters::get(id)?.context(paths, n, p)?;
         row(id, &path(paths, &ctx.dir));
+        if p.parent_storage.is_some() {
+            tool_scope(p, id);
+        }
     }
     Ok(())
 }
@@ -303,12 +342,12 @@ pub fn doctor(paths: &Paths, c: &Config, s: &Selection) -> Result<()> {
     {
         println!("! Automatic selection: {e}");
     }
-    if env::var("GUISE_ACTIVE_PROFILE")
-        .ok()
-        .is_some_and(|n| !c.profiles.contains_key(&n))
-    {
+    let active = env::var("GUISE_ACTIVE_TARGET")
+        .or_else(|_| env::var("GUISE_ACTIVE_PROFILE"))
+        .ok();
+    if active.as_deref().is_some_and(|n| c.profile(n).is_err()) {
         println!("! Shell references a deleted profile · run guise auto");
-    } else if env::var("GUISE_ACTIVE_PROFILE").ok() != s.profile {
+    } else if active != s.profile {
         println!("! Shell profile is out of date");
     }
     if paths.file.is_file() {

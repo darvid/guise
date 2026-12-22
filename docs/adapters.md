@@ -32,6 +32,71 @@ to protected regular files, including Claude's `.credentials.json`
 and gcloud's `credentials.db`. These checks do not scan arbitrary
 nested caches or inspect system keychains.
 
+## Cloud environments
+
+Changing a target sets variables and command arguments for new
+processes. It does not run `gcloud config set`, `aws configure` or
+`kubectl config use-context` on each switch. Run `guise show studio`
+and `guise show studio:production` to see exactly which directories
+are shared. Isolated paths use the parent and environment storage
+IDs separated by a dot, e.g. `~/.config/gcloud-studio.production`.
+Renaming either keeps these IDs. Native gcloud configuration names
+replace the dot with a hyphen.
+
+### Google Cloud targets
+
+Set any of these under `[profiles.studio.environments.staging.gcloud]`
+or on the parent. Unspecified settings come from the parent when
+storage is inherited. For example:
+
+```toml
+[profiles.studio.environments.staging.gcloud]
+configuration = "engineering"
+account = "developer@example.invalid"
+project = "studio-stage"
+region = "us-east1"
+zone = "us-east1-b"
+impersonate = "deploy@studio-stage.iam.gserviceaccount.com"
+```
+
+- `configuration` selects a named config in the current root.
+  `account` selects a previously authenticated identity through
+  `CLOUDSDK_CORE_ACCOUNT`. Neither separates credential databases.
+- `region` and `zone` set `CLOUDSDK_COMPUTE_REGION` and
+  `CLOUDSDK_COMPUTE_ZONE`. These are compute defaults, not a
+  universal region for every service.
+- `impersonate` sets `CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT`.
+  Grant the necessary IAM permissions separately. Status reports
+  the active login, not proof of impersonation or access.
+- CLI account selection and impersonation **do not switch ADC**.
+  All targets sharing the root share its ADC file. Use
+  `isolated = true` and provision ADC separately when needed.
+
+### AWS and Kubernetes targets
+
+Use `aws.profile` for a native profile in the selected AWS config.
+A shared config can contain profiles for multiple roles and accounts.
+`aws.region` sets both AWS region variables. `aws.account` is an
+expected 12-digit ID checked by `guise status --verify`, not a
+selector or an execution guard. Configure each missing SSO profile
+in the correct root, for example:
+
+```bash
+guise exec studio:staging -- aws configure sso --profile engineering
+guise exec studio:production -- aws configure sso --profile operations
+guise login studio:production aws
+```
+
+For separate AWS files and CLI caches, run
+`guise isolate studio:production aws` **before** setup.
+See [AWS CLI](#aws-cli) for SDK limitations.
+
+Use `kubectl.context` and `kubectl.namespace` to select existing
+contexts and namespaces. Guise passes flags to kubectl rather than
+changing the shared current context. For a separate kubeconfig,
+isolate `kubectl` and populate the new config before use. See
+[Kubernetes](#kubernetes) for client and plugin limitations.
+
 ## Claude Code
 
 Guise sets `CLAUDE_CONFIG_DIR` to `~/.claude-<profile>`. An optional
