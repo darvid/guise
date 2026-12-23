@@ -268,7 +268,7 @@ fn inherited_and_isolated_adc_and_account_diagnostics() {
     let json: serde_json::Value = serde_json::from_str(&status).unwrap();
     let tools = &json["details"]["tools"];
     assert_eq!(tools["gcloud"]["storage"], "isolated");
-    assert_eq!(tools["gcloud"]["email"], "dev@example.invalid");
+    assert!(!status.contains("dev@example.invalid"));
     assert_eq!(tools["aws"]["storage"], "inherited");
     assert_eq!(tools["aws"]["account_mismatch"], true);
 }

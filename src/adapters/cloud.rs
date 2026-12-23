@@ -161,7 +161,7 @@ impl Adapter for Vercel {
         &["auth.json", "config.json"]
     }
     fn settings(&self) -> &'static [&'static str] {
-        &["scope"]
+        &["scope", "account"]
     }
     fn keys(&self) -> &'static [&'static str] {
         &[
@@ -246,7 +246,7 @@ impl Adapter for Kubectl {
         &["config", "cache"]
     }
     fn settings(&self) -> &'static [&'static str] {
-        &["context", "namespace"]
+        &["context", "namespace", "account"]
     }
     fn keys(&self) -> &'static [&'static str] {
         &[

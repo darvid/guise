@@ -602,14 +602,19 @@ fn status_uses_native_profile_auth_and_separates_adc() {
     let out = h
         .cmd(GUISE)
         .env("ANTHROPIC_API_KEY", "foreign")
-        .arg("status")
+        .args(["status", "--show-identity"])
         .output()
         .unwrap();
     assert_eq!(
         success(out),
         "● work  binding · ~\n  claude      signed in  · private@example.invalid\n  gcloud      signed out · ADC present\n"
     );
-    let signed_in: serde_json::Value = serde_json::from_str(&h.ok(&["status", "--json"])).unwrap();
+    assert!(
+        !h.ok(&["status", "--json"])
+            .contains("private@example.invalid")
+    );
+    let signed_in: serde_json::Value =
+        serde_json::from_str(&h.ok(&["status", "--show-identity", "--json"])).unwrap();
     assert_eq!(
         signed_in["details"]["tools"]["claude"]["email"],
         "private@example.invalid"

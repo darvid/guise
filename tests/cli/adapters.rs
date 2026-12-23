@@ -305,7 +305,7 @@ provider='openai-codex'"#,
     assert!(plain.contains("configured") && !plain.contains("signed in"));
     assert!(!h.path("checked").exists());
     let json: serde_json::Value =
-        serde_json::from_str(&h.ok(&["status", "--verify", "--json"])).unwrap();
+        serde_json::from_str(&h.ok(&["status", "--verify", "--show-identity", "--json"])).unwrap();
     let tools = &json["details"]["tools"];
     assert_eq!(tools["github"]["account"], "test-user");
     assert_eq!(tools["aws"]["account_mismatch"], true);

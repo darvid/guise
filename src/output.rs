@@ -225,15 +225,27 @@ pub fn list(c: &Config, paths: &Paths) {
 }
 pub fn tool_scope(p: &crate::config::Profile, id: &str) {
     let mut values = vec![p.scope(id).to_string()];
-    if let Some(opts) = p.options.get(id) {
-        for (key, value) in opts {
-            if let Some(v) = value.as_str() {
-                values.push(format!("{key}={v}"));
-            }
+    for (key, value) in settings(p, id) {
+        if let Some(v) = value.as_str() {
+            values.push(format!("{key}={v}"));
         }
     }
     println!("    {}", style("2", &values.join(" · ")));
 }
+pub fn private_setting(key: &str) -> bool {
+    matches!(key, "account" | "email" | "name" | "impersonate")
+}
+
+pub fn settings(p: &crate::config::Profile, id: &str) -> toml::Table {
+    let mut options = p.options.get(id).cloned().unwrap_or_default();
+    for (key, value) in &mut options {
+        if private_setting(key) {
+            *value = toml::Value::String("<redacted>".into());
+        }
+    }
+    options
+}
+
 pub fn show(paths: &Paths, c: &Config, n: &str, json_output: bool) -> Result<()> {
     let p = c.profile(n)?;
     if json_output {
@@ -244,7 +256,7 @@ pub fn show(paths: &Paths, c: &Config, n: &str, json_output: bool) -> Result<()>
                 id.clone(),
                 json!({
                     "storage":p.scope(id), "directory":ctx.dir, "exists":ctx.dir.is_dir(),
-                    "settings":p.options.get(id).cloned().unwrap_or_default()
+                    "settings":settings(p,id)
                 }),
             );
         }

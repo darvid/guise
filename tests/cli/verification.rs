@@ -200,7 +200,9 @@ fn gcloud_requires_independent_login_and_effective_project_evidence() {
         "dev@example.invalid",
     ];
     let result = json(&h, &check, 0);
-    assert_eq!(result["tools"]["gcloud"]["project"], "studio-stage");
+    assert!(!result.to_string().contains("studio-stage"));
+    let local = json(&h, &[&check[..], &["--show-identity"]].concat(), 0);
+    assert_eq!(local["tools"]["gcloud"]["project"], "studio-stage");
     assert_eq!(result["tools"]["gcloud"]["adc_present"], false);
     assert_eq!(json(&h, &check[..3], 3)["verification"], "authenticated");
     json(&h, &[&check[..], &["--project", "other"]].concat(), 4);
@@ -219,5 +221,53 @@ fn gcloud_requires_independent_login_and_effective_project_evidence() {
     assert_eq!(
         json(&h, &["verify", "work", "git"], 7)["verification"],
         "unsupported"
+    );
+}
+
+#[test]
+fn parent_vercel_dispatch_and_verification_share_private_settings() {
+    let h = fixture();
+    h.ok(&["add", "work", "vercel"]);
+    h.ok(&["set", "work:", "vercel.account", "parent-login"]);
+    h.ok(&["set", "work:staging", "vercel.account", "stage-login"]);
+    h.script(
+        "vercel",
+        r#"
+test "$1" = --global-config && test "$2" = "${HOME%/}/.config/vercel-work" || exit 1
+test "$3" = whoami || exit 1
+case "$GUISE_ACTIVE_TARGET" in
+work:) echo parent-login;;
+work:staging) echo unexpected-login;;
+*) exit 1;;
+esac"#,
+    );
+    assert_eq!(
+        h.ok(&["exec", "work:", "--", "vercel", "whoami"]),
+        "parent-login\n"
+    );
+    assert_eq!(
+        h.ok(&["exec", "work", "--", "vercel", "whoami"]),
+        "unexpected-login\n"
+    );
+    let check = json(&h, &["verify", "work:", "vercel", "--redacted"], 0);
+    assert_eq!(check["target"], "work:");
+    assert!(!check.to_string().contains("-login"));
+    let mismatch = json(&h, &["verify", "work", "vercel"], 4);
+    assert_eq!(mismatch["tools"]["vercel"]["reason"], "account_mismatch");
+    assert!(!mismatch.to_string().contains("-login"));
+    for args in [
+        &["status", "work:staging", "--verify"][..],
+        &["show", "work:staging"],
+        &["diff", "work:", "work:staging"],
+        &["verify", "work:", "vercel"],
+    ] {
+        assert!(!h.ok(args).contains("-login"));
+        assert!(!json(&h, args, 0).to_string().contains("-login"));
+    }
+    h.fails(&["set", "work:", "vercel.account", "--prompt"]);
+    h.fails(&["verify", "work:", "vercel", "--redacted", "--show-identity"]);
+    assert!(
+        h.ok(&["verify", "work:", "vercel", "--show-identity"])
+            .contains("parent-login")
     );
 }

@@ -4,6 +4,11 @@
   install or upgrade. Do not silently substitute native commands or
   change tool versions. Check capabilities rather than guessing based
   on a version string.
+- If `exec profile:` fails with "unknown profile", compare
+  `guise --version` and `command guise --version` in the same shell.
+  An old activation hook can pin a different binary. Ask the user to
+  reload the intended hook. Never drop the colon to retry: that can
+  select a default environment.
 - If a project requires trust, stop. Ask the user to review the file,
   its location and the intended profile. Do not bypass the project
   check with an explicit target.

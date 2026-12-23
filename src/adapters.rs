@@ -384,10 +384,10 @@ impl Adapter for Claude {
         &["claude"]
     }
     fn settings(&self) -> &'static [&'static str] {
-        &["config_dir"]
+        &["config_dir", "account"]
     }
-    fn runtime_setting(&self, _: &str) -> bool {
-        false
+    fn runtime_setting(&self, key: &str) -> bool {
+        key == "account"
     }
     fn opt_in(&self) -> bool {
         false

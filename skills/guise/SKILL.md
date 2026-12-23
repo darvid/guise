@@ -27,6 +27,10 @@ for a deployment, login, logout, configuration change or trust grant.
   guise current --json
   ```
 
+- Require `--redacted` in verify help before inspecting settings or
+  probing. Older builds can print identities. Never request usernames,
+  emails, account IDs or `whoami` output in chat. Keep provider output
+  local and return only the comparisons needed for the task.
 - If a command is unavailable, the project is untrusted or selection
   fails, stop. See [Troubleshooting](references/troubleshooting.md).
   Never run `guise trust` to make the error go away.
@@ -56,13 +60,16 @@ and invoke configured credential helpers. Only use trusted binaries,
 configs and helpers. Respect network and read restrictions.
 
 ```bash
-guise verify work:staging aws --json
+guise verify work:staging aws --redacted --json
 ```
 
 Require exit 0, `ok: true`, the intended target and a `matched` result
 for the requested tool. Stop if `adc_fallback_risk` is true. Check the
 specific resource separately. Never use the observed identity as its
-own expected value. If no independent expectation is available, ask.
+own expected value. If none is configured, stop and ask the user to
+run `guise set TARGET TOOL.account --prompt` in their own terminal
+with an independently known value. Ask only whether setup is done.
+Never use `--show-identity` or pass private values via `--account`.
 See
 [Verification](references/identity-verification.md)
 for failure handling and unsupported tools.
@@ -74,7 +81,7 @@ SDK credentials, an assumed role, a deployment destination or access.
 ## 3. Keep execution scoped
 
 ```bash
-guise exec work:staging -- aws sts get-caller-identity
+guise exec work:staging -- aws --version
 ```
 
 - Use the same literal, fully qualified target on every call. Do not

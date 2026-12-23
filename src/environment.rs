@@ -311,6 +311,17 @@ pub fn diff(
     }
     let mut change = |key: &str, a: &str, b: &str| {
         if a != b {
+            if key
+                .split_once('.')
+                .is_some_and(|(_, field)| crate::output::private_setting(field))
+            {
+                if json_output {
+                    changes.push(serde_json::json!({"key":key,"redacted":true}));
+                } else {
+                    println!("  {key}  changed (redacted)");
+                }
+                return;
+            }
             if json_output {
                 changes.push(serde_json::json!({"key":key,"from":a,"to":b}));
             } else {
