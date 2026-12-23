@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/darvid/guise/compare/v0.6.0...v0.7.0) (2026-12-23)
+
+
+### Features
+
+* **verify:** keep account checks private by default ([#16](https://github.com/darvid/guise/issues/16)) ([39a39c8](https://github.com/darvid/guise/commit/39a39c8089d0048d4fd3ccbeb825aa9beee5f6230f2e03d51c277a9eaf70b215))
+
 ## [0.6.0](https://github.com/darvid/guise/compare/v0.5.0...v0.6.0) (2026-12-22)
 
 
