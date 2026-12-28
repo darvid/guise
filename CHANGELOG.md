@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/darvid/guise/compare/v0.7.0...v0.8.0) (2026-12-28)
+
+
+### Features
+
+* accept executable aliases and explain how to enable tools ([#18](https://github.com/darvid/guise/issues/18)) ([1aa9c43](https://github.com/darvid/guise/commit/1aa9c436892ea7e746fdd455b49abcf59a5c28a7ad22ad2e7a03fd9c54284a3c))
+
 ## [0.7.0](https://github.com/darvid/guise/compare/v0.6.0...v0.7.0) (2026-12-23)
 
 
