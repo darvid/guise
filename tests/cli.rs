@@ -7,6 +7,8 @@ use std::{
 use tempfile::TempDir;
 #[path = "cli/adapters.rs"]
 mod adapters;
+#[path = "cli/aliases.rs"]
+mod aliases;
 #[path = "cli/completion.rs"]
 mod completion;
 #[path = "cli/environments.rs"]

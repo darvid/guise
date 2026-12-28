@@ -23,15 +23,16 @@ pub fn complete(paths: &Paths, words: &[String]) {
         let offset = prefix.rfind(['=', ',']).map_or(0, |i| i + 1);
         let head = &prefix[..offset];
         let selected = head.strip_prefix("--tools=").unwrap_or(head);
-        if selected
+        let Ok(ids) = selected
             .split_terminator(',')
-            .any(|id| adapters::get(id).is_err())
-        {
+            .map(adapters::cli_id)
+            .collect::<anyhow::Result<BTreeSet<_>>>()
+        else {
             return;
-        }
-        for tool in TOOLS {
-            if !selected.split(',').any(|id| id == tool.id()) {
-                result.insert(format!("{}{}", &prefix[..offset], tool.id()));
+        };
+        for &tool in TOOLS {
+            if !ids.contains(tool.id()) {
+                result.extend(adapters::tool_names(tool).map(|name| format!("{head}{name}")));
             }
         }
     } else if let Some((name, args)) = prior.split_first() {
@@ -49,7 +50,7 @@ pub fn complete(paths: &Paths, words: &[String]) {
                 if long == "adc"
                     && args
                         .last()
-                        .and_then(|id| adapters::get(id).ok())
+                        .and_then(|id| adapters::cli_tool(id).ok())
                         .and_then(|t| t.adc_login())
                         .is_none()
                 {
@@ -77,7 +78,7 @@ pub fn complete(paths: &Paths, words: &[String]) {
             "which" if positional.is_empty() => result.extend(
                 TOOLS
                     .iter()
-                    .flat_map(|t| t.executables())
+                    .flat_map(|t| adapters::tool_names(*t))
                     .map(|s| s.to_string()),
             ),
             "exec" if positional.len() == 1 => {
@@ -93,7 +94,7 @@ pub fn complete(paths: &Paths, words: &[String]) {
             | "inherit" | "use" | "show" | "rename" | "add" | "remove" | "delete" | "bind"
             | "exec" | "login" | "share" | "unshare" => {
                 if let Ok(config) = paths.load().and_then(|doc| Config::parse(&doc, paths)) {
-                    profile_args(paths, &config, name, &positional, &mut result);
+                    profile_args(paths, &config, name, &positional, prefix, &mut result);
                 }
             }
             _ => {}
@@ -113,6 +114,13 @@ pub fn complete(paths: &Paths, words: &[String]) {
     }
 }
 
+fn names(id: &str) -> impl Iterator<Item = String> {
+    adapters::get(id)
+        .into_iter()
+        .flat_map(adapters::tool_names)
+        .map(String::from)
+}
+
 fn can_login(id: &str) -> bool {
     adapters::get(id).is_ok_and(|tool| tool.login_unavailable().is_none())
 }
@@ -122,6 +130,7 @@ fn profile_args(
     c: &Config,
     cmd: &str,
     args: &[&String],
+    prefix: &str,
     out: &mut BTreeSet<String>,
 ) {
     if cmd == "environment" {
@@ -179,7 +188,7 @@ fn profile_args(
                     .tools
                     .iter()
                     .filter(|id| can_login(id))
-                    .cloned(),
+                    .flat_map(|id| names(id)),
             );
         }
         return;
@@ -204,7 +213,9 @@ fn profile_args(
                         t.settings()
                             .iter()
                             .filter(|k| !p.inherited(id) || t.runtime_setting(k))
-                            .map(|k| format!("{id}.{k}")),
+                            .flat_map(|k| {
+                                adapters::tool_names(t).map(move |name| format!("{name}.{k}"))
+                            }),
                     );
                 }
             }
@@ -213,23 +224,49 @@ fn profile_args(
             out.extend(p.environments.keys().cloned())
         }
         ("set", 2) if args[1] == "explicit_only" => out.extend(["true".into(), "false".into()]),
-        ("isolate" | "inherit", _) => out.extend(
-            p.tools
+        ("isolate" | "inherit", _) => {
+            let head = &prefix[..prefix.rfind(',').map_or(0, |i| i + 1)];
+            let Ok(selected) = args[1..]
                 .iter()
-                .filter(|id| p.inherited(id) == (cmd == "isolate") && !args.contains(id))
-                .cloned(),
-        ),
+                .map(|s| s.as_str())
+                .chain([head])
+                .flat_map(|s| s.split_terminator(','))
+                .map(adapters::cli_id)
+                .collect::<anyhow::Result<BTreeSet<_>>>()
+            else {
+                return;
+            };
+            out.extend(
+                p.tools
+                    .iter()
+                    .filter(|id| {
+                        p.inherited(id) == (cmd == "isolate") && !selected.contains(id.as_str())
+                    })
+                    .flat_map(|id| names(id))
+                    .map(|name| format!("{head}{name}")),
+            );
+        }
         ("add", 1) => out.extend(
             TOOLS
                 .iter()
                 .filter(|t| !p.tools.iter().any(|id| id == t.id()))
-                .map(|t| t.id().into()),
+                .flat_map(|t| adapters::tool_names(*t))
+                .map(String::from),
         ),
-        ("verify" | "remove", 1) => out.extend(p.tools.iter().cloned()),
-        ("login", 1) => out.extend(p.tools.iter().filter(|id| can_login(id)).cloned()),
+        ("verify" | "remove", 1) => out.extend(p.tools.iter().flat_map(|id| names(id))),
+        ("login", 1) => out.extend(
+            p.tools
+                .iter()
+                .filter(|id| can_login(id))
+                .flat_map(|id| names(id)),
+        ),
         ("share" | "unshare", 1 | 2) => {
             for id in &p.tools {
-                if p.inherited(id) || args.get(1).is_some_and(|selected| *selected != id) {
+                if p.inherited(id)
+                    || args.get(1).is_some_and(|selected| {
+                        adapters::cli_id(selected).ok() != Some(id.as_str())
+                    })
+                {
                     continue;
                 }
                 let Ok(tool) = adapters::get(id) else {
@@ -244,11 +281,11 @@ fn profile_args(
                         .and_then(toml::Value::as_bool)
                         .unwrap_or(false);
                     if enabled == (cmd == "unshare") {
-                        out.insert(if args.len() == 1 {
-                            id.clone()
+                        if args.len() == 1 {
+                            out.extend(names(id));
                         } else {
-                            resource.name.into()
-                        });
+                            out.insert(resource.name.into());
+                        }
                     }
                 }
             }

@@ -192,7 +192,7 @@ pub fn run(
         if let Some((name, _)) = profile {
             ensure!(
                 enabled.is_some() || c.settings.unconfigured == Policy::Passthrough,
-                "{bin} is not enabled for {name}"
+                adapters::disabled(t, name)
             );
         }
         let depth = env::var("GUISE_SHIM_DEPTH")

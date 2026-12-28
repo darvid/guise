@@ -75,7 +75,7 @@ enum Cmd {
     },
     Create {
         name: String,
-        /// claude,codex,gcloud,github,git,aws,vercel,pi,gemini,kubectl
+        /// Comma-separated tool IDs or executable names, e.g. claude,gh,vc
         #[arg(long, value_delimiter = ',')]
         tools: Vec<String>,
         #[arg(long)]
@@ -248,10 +248,7 @@ fn sharing(
     } = args;
     let p = c.profile(profile)?;
     let adapter = adapters::get(tool)?;
-    ensure!(
-        p.tools.contains(tool),
-        "{tool} is not enabled for {profile}"
-    );
+    ensure!(p.tools.contains(tool), adapters::disabled(adapter, profile));
     ensure!(
         !p.inherited(tool),
         "manage inherited sharing on the parent profile"
@@ -476,7 +473,6 @@ fn mutate(paths: &Paths, c: &Config, mut doc: DocumentMut, cmd: Cmd) -> Result<(
         }
         Cmd::Add { ref name, ref tool } | Cmd::Remove { ref name, ref tool } => {
             let mut tools = c.profile(name)?.tools.clone();
-            adapters::get(tool)?;
             if matches!(cmd, Cmd::Add { .. }) {
                 ensure!(!tools.contains(tool), "already enabled");
                 tools.push(tool.clone());
@@ -796,7 +792,59 @@ fn main() -> Result<()> {
         result => result,
     }
 }
-fn dispatch(paths: Paths, cmd: Cmd) -> Result<()> {
+impl Cmd {
+    fn normalize_tools(&mut self) -> Result<()> {
+        match self {
+            Cmd::Create { tools, .. }
+            | Cmd::Environment {
+                action: environment::Action::Create { tools, .. },
+            }
+            | Cmd::Isolate { tools, .. }
+            | Cmd::Inherit { tools, .. } => {
+                let mut seen = std::collections::BTreeSet::new();
+                let mut ids = Vec::new();
+                for name in tools.iter() {
+                    let id = adapters::cli_id(name)?;
+                    if seen.insert(id) {
+                        ids.push(id.to_owned());
+                    }
+                }
+                *tools = ids;
+            }
+            Cmd::Add { tool, .. }
+            | Cmd::Remove { tool, .. }
+            | Cmd::Share {
+                tool: Some(tool), ..
+            }
+            | Cmd::Unshare(Sharing { tool, .. })
+            | Cmd::Verify(verify::Args {
+                tool: Some(tool), ..
+            }) => {
+                *tool = adapters::cli_id(tool)?.into();
+            }
+            Cmd::Login {
+                profile_or_tool,
+                tool,
+                ..
+            } => {
+                let name = tool.as_mut().unwrap_or(profile_or_tool);
+                *name = adapters::cli_id(name)?.into();
+            }
+            Cmd::Set { key, .. } | Cmd::Unset { key, .. } => {
+                if let Some((name, field)) = key.split_once('.')
+                    && name != "env"
+                {
+                    *key = format!("{}.{field}", adapters::cli_id(name)?);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+fn dispatch(paths: Paths, mut cmd: Cmd) -> Result<()> {
+    cmd.normalize_tools()?;
     match cmd {
         Cmd::Opencode { install, uninstall } if install || uninstall => {
             return opencode::install(&paths, uninstall);
@@ -920,7 +968,14 @@ fn dispatch(paths: Paths, cmd: Cmd) -> Result<()> {
                 println!("{} → {n}", output::path(&paths, Path::new(&k)));
             }
         }
-        Cmd::Which { tool } => println!("{}", execution::resolve(&paths, &c, &tool)?.display()),
+        Cmd::Which { tool } => {
+            let bin = if adapters::by_bin(&tool).is_some() {
+                tool.as_str()
+            } else {
+                adapters::cli_tool(&tool)?.executables()[0]
+            };
+            println!("{}", execution::resolve(&paths, &c, bin)?.display());
+        }
         Cmd::Shims => {
             for bin in execution::bins(&c) {
                 let path = paths.shims.join(bin);
@@ -952,7 +1007,7 @@ fn dispatch(paths: Paths, cmd: Cmd) -> Result<()> {
             let n = s.profile.as_deref().context("no active profile")?;
             let t = adapters::get(&id)?;
             let p = c.profile(n)?;
-            ensure!(p.tools.contains(&id), "tool not enabled");
+            ensure!(p.tools.contains(&id), adapters::disabled(t, n));
             let ctx = t.context(&paths, n, p)?;
             let login = if adc {
                 t.adc_login()

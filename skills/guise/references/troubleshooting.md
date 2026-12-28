@@ -15,6 +15,11 @@
 - For missing shims, stale selection or resolver problems, inspect
   `guise doctor --json` if allowed. This may run mise for resolution.
   It does not verify authentication. Report only relevant warnings.
+- If a tool is disabled, stop and report the target and tool. For
+  example, suggest `guise add work github` for a missing GitHub CLI
+  adapter. Do not enable it or fall back to an unmanaged executable.
+  Use canonical IDs (`github`, `vercel`) in Guise commands for older
+  versions. After `--`, use the native command (`gh`, `vercel` or `vc`).
 - If a login is missing, expired or unexpected, tell the user which
   target and tool need attention. Do not log in, log out, refresh,
   edit profiles, change sharing, or inspect credential files.

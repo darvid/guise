@@ -207,6 +207,49 @@ pub fn get(id: &str) -> Result<&'static dyn Adapter> {
         .find(|t| t.id() == id)
         .with_context(|| format!("unknown tool: {id}"))
 }
+// CLI aliases never become storage keys. Config parsing still uses get().
+pub fn tool_names(tool: &dyn Adapter) -> impl Iterator<Item = &'static str> {
+    let id = tool.id();
+    std::iter::once(id).chain(
+        tool.executables()
+            .iter()
+            .copied()
+            .filter(move |name| *name != id),
+    )
+}
+
+pub fn cli_id(name: &str) -> Result<&'static str> {
+    Ok(cli_tool(name)?.id())
+}
+
+pub fn cli_tool(name: &str) -> Result<&'static dyn Adapter> {
+    for &tool in TOOLS {
+        if tool.id() == name || tool.executables().contains(&name) {
+            return Ok(tool);
+        }
+    }
+    let suggestion = TOOLS
+        .iter()
+        .flat_map(|t| tool_names(*t))
+        .filter(|candidate| name.len().abs_diff(candidate.len()) <= 1)
+        .find(|candidate| strsim::osa_distance(name, candidate) == 1);
+    if let Some(close) = suggestion {
+        anyhow::bail!("unknown tool: {name}. Did you mean {close}?");
+    }
+    anyhow::bail!("unknown tool: {name}")
+}
+
+pub fn disabled(tool: &dyn Adapter, target: &str) -> anyhow::Error {
+    let bin = tool.executables()[0];
+    let profile = target.trim_end_matches(':');
+    let login = if tool.login_unavailable().is_none() {
+        format!("\n  Sign in if needed: guise login {target} {bin}")
+    } else {
+        String::new()
+    };
+    anyhow::anyhow!("{bin} is not enabled for {target}\n  Enable: guise add {profile} {bin}{login}")
+}
+
 pub fn by_bin(bin: &str) -> Option<&'static dyn Adapter> {
     TOOLS
         .iter()

@@ -222,9 +222,11 @@ pub fn run(paths: &Paths, c: &Config, args: &Args) -> Result<i32> {
         anyhow::bail!("no target selected")
     };
     let p = c.profile(target)?;
-    ensure!(!p.tools.is_empty(), "no enabled tools on {target}");
     if let Some(id) = &args.tool {
-        ensure!(p.tools.contains(id), "tool not enabled for {target}");
+        ensure!(
+            p.tools.contains(id),
+            adapters::disabled(adapters::get(id)?, target)
+        );
         ensure!(
             args.project.is_none() || id == "gcloud",
             "--project requires gcloud"
@@ -234,6 +236,7 @@ pub fn run(paths: &Paths, c: &Config, args: &Args) -> Result<i32> {
             "this tool cannot report an account"
         );
     }
+    ensure!(!p.tools.is_empty(), "no enabled tools on {target}");
     let plan = c.plan(paths, &selection)?;
     let probes = Probes {
         paths,

@@ -133,7 +133,7 @@ pub fn storage(
     for id in tools {
         ensure!(
             selected.tools.contains(id),
-            "{id} is not enabled for {target}"
+            adapters::disabled(adapters::get(id)?, target)
         );
         if !isolated {
             ensure!(
@@ -178,7 +178,7 @@ pub fn setting(
             let adapter = adapters::get(id)?;
             ensure!(
                 p.tools.iter().any(|tool| tool == id),
-                "{id} is not enabled for {target}"
+                adapters::disabled(adapter, target)
             );
             ensure!(
                 adapter.settings().contains(&field),

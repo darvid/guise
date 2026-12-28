@@ -15,9 +15,15 @@ scenarios still need verification. See the
 
 ## Supported tools
 
-Use the adapter ID with `guise add`, `guise remove` and
-`guise create --tools`. For example, `guise add work github` enables
-`gh` for the `work` profile.
+CLI tool arguments accept an adapter ID or executable name.
+For example, `guise add work gh` and `guise add work github` enable
+the same tool. Use `guise login work gh` to sign in if needed.
+Older versions may require `github` instead of `gh`.
+
+Aliases also work in settings such as `gh.account` and tool lists
+such as `--tools gh,git,vc`. Guise stores and reports canonical IDs
+(`github` and `vercel`). Use those IDs in TOML. For one-off commands,
+use the executable name: `guise exec work -- gh pr list`.
 
 | Tool | Adapter ID | Command | What switches |
 | --- | --- | --- | --- |
