@@ -1,0 +1,69 @@
+namespace guise
+
+priv fn union(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let names = a.clone()
+    for name in b {
+        if !names.contains(name) { names.push(name.clone()) }
+    }
+    names.sort()
+    names
+}
+
+priv fn ownership(p: Target, id: str) -> str {
+    if !p.tools.contains(id) { return "disabled" }
+    "${tool_scope(p, id)} (${storage(p, id)})"
+}
+
+priv fn effective(p: Target, id: str) -> toml.Value {
+    if !p.tools.contains(id) { return .Table([]) }
+    p.options.lookup(id) ?? .Table([])
+}
+
+priv fn render(value: toml.Value, key: str) -> str fails { Problem } {
+    if value.get_bool(key) is .Some(b) { return if b { "true" } else { "false" } }
+    string_field(value, key, "—")?
+}
+
+priv fn change(mut changes: Vec<str>, json: bool, key: str, a: str, b: str, sensitive: bool) {
+    if a == b { return }
+    if json {
+        let item: Map<str, std.json.Value> = Map.new()
+        item.insert("key", .Str(key.clone()))
+        if sensitive {
+            item.insert("redacted", .Bool(true))
+        } else {
+            item.insert("from", .Str(a.clone()))
+            item.insert("to", .Str(b.clone()))
+        }
+        changes.push(std.json.encode(item))
+    } else if sensitive {
+        changes.push("  $key  changed (redacted)")
+    } else {
+        let line = "  "
+        std.text.push_pad_end(mut line, key, 25, std.text.Char(' '))
+        changes.push("$line $a → $b")
+    }
+}
+
+priv fn diff(c: Config, left: str, right: str, json: bool) -> str fails { Problem } {
+    let a = target(c, left)?
+    let b = target(c, right)?
+    let changes: Vec<str> = []
+    if !json { changes.push("$left → $right") }
+    for id in union(a.tools, b.tools) {
+        change(mut changes, json, "$id.storage", ownership(a, id), ownership(b, id), false)
+        let x = effective(a, id)
+        let y = effective(b, id)
+        for key in union(keys(x)?, keys(y)?) {
+            change(mut changes, json, "$id.$key", render(x, key)?, render(y, key)?, private_field(key))
+        }
+    }
+    for key in union(a.variables.keys_view().to_vec(), b.variables.keys_view().to_vec()) {
+        if a.variables.lookup(key) != b.variables.lookup(key) {
+            change(mut changes, json, "env.$key", "before", "after", true)
+        }
+    }
+    if !json { return "${std.text.join(changes, "\n")}\n" }
+    let items = std.text.join(changes, ",")
+    "{\"schema_version\":1,\"from\":${std.json.encode(left)},\"to\":${std.json.encode(right)},\"changes\":[$items]}\n"
+}

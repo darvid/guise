@@ -1,0 +1,96 @@
+namespace guise
+
+priv fn fixture() -> Config fails { Problem } {
+    let raw = """
+    schema_version = 1
+    [profiles.work]
+    tools = ["claude", "aws", "gcloud", "gemini"]
+    storage_id = "original"
+    default_environment = "dev"
+    env = { LABEL = "internal-value" }
+    [profiles.work.aws]
+    account = "111111111111"
+    [profiles.work.environments.dev]
+    [profiles.work.environments.prod]
+    tools = ["aws"]
+    explicit_only = true
+    env = { LABEL = "private-value" }
+    [profiles.work.environments.prod.aws]
+    account = "222222222222"
+    """
+    config(toml.parse(raw) catch { _ => fail invalid() })?
+}
+
+test "default environment and explicit parent" {
+    let c = fixture()?
+    assert select(c, "work", "default")?.profile == .Some("work:dev")
+    assert select(c, "work:", "session")?.profile == .Some("work:")
+    assert (select(c, "work:prod", "default") ?? Selection { profile: .None, source: "" }).profile.is_none()
+    assert select(c, "work:prod", "explicit")?.profile == .Some("work:prod")
+}
+
+test "renamed storage and environment isolation" {
+    let p = target(fixture()?, "work:prod")?
+    assert storage(p, "claude") == "original"
+    assert storage(p, "aws") == "original.prod"
+    assert tool_scope(p, "aws") == "isolated"
+    assert tool_scope(p, "gcloud") == "inherited"
+}
+
+test "private settings never appear in either diff format" {
+    let c = fixture()?
+    let formats: Vec<bool> = [false, true]
+    for json in formats {
+        let output = diff(c, "work:dev", "work:prod", json)?
+        assert output.contains("aws.account")
+        assert output.contains("env.LABEL")
+        assert !output.contains("111111111111")
+        assert !output.contains("222222222222")
+        assert !output.contains("internal-value")
+        assert !output.contains("private-value")
+    }
+}
+
+test "credential and shell overrides are not user variables" {
+    let denied: Vec<str> = ["PATH", "GUISE_ACTIVE_TARGET", "GH_HOST", "other_token", "LD_PRELOAD", "1X", "X-Y"]
+    for key in denied { assert !allowed(key) }
+    assert allowed("BUILD_TEAM")
+}
+
+test "status line keeps whole trailing components and counts wide characters" {
+    assert narrow_path("~/Development/a-long-organization-name/platform/guise.toml") == "~/…/platform/guise.toml"
+    let wide = narrow_path("/界界界界界界界界界界界界界界界界界界界界界界界界界界")
+    assert std.text.str_width(wide) == 32
+    assert wide.ends_with("界")
+}
+
+test "bindings match path components" {
+    assert within("/code", "/code")
+    assert within("/code", "/code/project")
+    assert !within("/code", "/code-old/project")
+}
+
+test "managed flags stop at the native argument separator" {
+    guard(["get", "--", "-nother"], ["-n"])?
+    let rejected = try { guard(["get", "-nother"], ["-n"])?; false } catch { Problem { .. } => true }
+    assert rejected
+}
+
+test "gcloud and Gemini preserve profile ADC regardless of tool order" {
+    provide { std.sys.MemFs } {
+        let paths = Paths { home: "/home", config: "/config", data: "/data", state: "/state" }
+        std.sys.Fs.create_dir("/config")?
+        std.sys.Fs.create_dir("/config/gcloud-original")?
+        let file = "/config/gcloud-original/application_default_credentials.json"
+        std.sys.write_text(file, "{}")?
+        let p = target(fixture()?, "work:dev")?
+        let orders: Vec<Vec<str>> = [p.tools.clone(), ["gemini", "gcloud"]]
+        for order in orders {
+            p.tools = order.clone()
+            let env = plan(paths, p)?
+            assert env.values.lookup("GOOGLE_APPLICATION_CREDENTIALS") == .Some(file.clone())
+            assert !env.unset.contains("GOOGLE_APPLICATION_CREDENTIALS")
+            assert !redacted(env).contains("internal-value")
+        }
+    }
+}

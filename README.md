@@ -701,6 +701,60 @@ gh workflow run release.yml --ref main -f resume=v0.1.0
 
 ## Develop
 
+### Blood port
+
+The standalone Blood implementation lives in `blood/`. The release
+workflow and install tasks still build Rust. The Blood binary does
+not call the Rust binary.
+
+Use Blood 0.0.28 and Clang 16 or newer. On first use, fetch the
+locked TOML dependency before running the frozen build:
+
+```bash
+(cd blood && blood pkg fetch)
+mise run blood:build
+target/guise-blood --help
+mise run blood:check
+```
+
+The check task runs Blood's native tests, the Rust CLI suite against
+both binaries, direct comparisons, and interactive terminal tests.
+It needs Rust, Python 3.11+, Bash, Zsh and Fish. The tests use
+disposable homes. A normal invocation uses your real Guise paths,
+so use a temporary home to try mutations:
+
+```bash
+demo=$(mktemp -d)
+env -i HOME="$demo" PATH=/usr/bin:/bin target/guise-blood init
+env -i HOME="$demo" PATH=/usr/bin:/bin target/guise-blood create demo
+env -i HOME="$demo" PATH=/usr/bin:/bin target/guise-blood list
+```
+
+To switch an existing local Rust install to Blood, run these commands
+from the checkout in Fish:
+
+```fish
+mise run blood:install
+~/.local/opt/guise/bin/guise activate fish | source
+guise --version
+```
+
+This builds Blood, saves the original Rust binary at
+`~/.local/opt/guise/guise.rust-backup`, and replaces only the local
+`bin/guise`. Reinstalling Blood keeps the original backup. Both tasks
+refresh Guise shims and roll back the binary if that fails. They do
+not change the mise-managed release.
+
+To switch back without rebuilding:
+
+```fish
+mise run blood:restore
+~/.local/opt/guise/bin/guise activate fish | source
+guise --version
+```
+
+### Rust and skill checks
+
 `cargo test --locked` checks the packaged skill and replays its
 examples with local mock tools. To evaluate agent behavior separately,
 load `skills/guise/SKILL.md` in a fresh, tool-disabled agent session

@@ -1,0 +1,103 @@
+namespace guise
+
+priv fn private_dir(path: str) -> bool needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if metadata(path)? is .Some(st) {
+        if st.kind != .Dir { fail Problem { message: "unsafe directory: $path" } }
+        return false
+    }
+    let parent = std.path.parent(path) catch { _ => fail invalid() }
+    if parent == path { fail invalid() }
+    if metadata(parent)?.is_none() { let _ = private_dir(parent)? }
+    std.sys.Fs.create_dir_mode(path, 448) catch {
+        std.sys.IoError { kind: .Exists, .. } => {
+            if std.sys.Fs.lstat(path)?.kind != .Dir { fail invalid() }
+            return false
+        },
+        e => fail e,
+    }
+    true
+}
+
+priv fn save(path: str, content: str) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    check_private(path)?
+    let bytes = std.bytes.Bytes.with_capacity(content.len())
+    bytes.push_str(content)
+    let f = std.sys.AtomicFile.create(path, 384)?
+    f.write_all(bytes.into_vec()) catch {
+        e => {
+            f.abort()
+            fail e
+        },
+    }
+    f.commit_durable(.Ordered)?
+}
+
+priv fn binary_path() -> str needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+    let path = std.sys.Process.self_path() catch { _ => fail Problem { message: "cannot locate Guise binary" } }
+    canonical(path)?
+}
+
+priv fn binaries(c: Config) -> Vec<str> fails { Problem } {
+    let result: Vec<str> = ["claude", "codex", "gcloud"]
+    for name in c.names {
+        for id in target(c, name)?.tools {
+            let bin = if id == "github" { "gh" } else { id.clone() }
+            if !result.contains(bin) {
+                result.push(bin.clone())
+                if id == "vercel" { result.push("vc") }
+            }
+        }
+    }
+    result.sort()
+    result
+}
+
+priv fn reshim(paths: Paths, c: Config) -> bool needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let dir = "${paths.data}/guise/shims"
+    let exe = binary_path()?
+    let changed = private_dir(dir)?
+    let managed = binaries(c)?
+    let all: Vec<str> = ["claude", "codex", "gcloud", "git", "gh", "aws", "kubectl", "vc", "vercel", "pi", "gemini"]
+    for bin in all {
+        let path = "$dir/$bin"
+        if metadata(path)? is .Some(st) {
+            let owned = st.kind == .Symlink && std.sys.Fs.read_link(path)? == exe
+            if managed.contains(bin) && !owned { fail Problem { message: "refusing to replace unrelated link: $path" } }
+        }
+    }
+    for bin in all {
+        let path = "$dir/$bin"
+        if metadata(path)? is .Some(st) {
+            if !managed.contains(bin) && st.kind == .Symlink && std.sys.Fs.read_link(path)? == exe {
+                std.sys.Fs.remove(path)?
+                changed = true
+            }
+        } else if managed.contains(bin) {
+            std.sys.Fs.symlink(exe, path)?
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn provision(paths: Paths, p: Target, mut changes: Vec<str>) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    for id in p.tools {
+        let dir = directory(paths, p, id)?
+        if private_dir(dir)? { changes.push("Created $id directory → ${p.name}") }
+        sync_shares(paths, p, id, mut changes)?
+        if id == "aws" && private_dir("$dir/cli-home")? { changes.push("Created AWS cache home → ${p.name}") }
+        if id == "gcloud" {
+            let name = gcloud_name(p, effective(p, id))?
+            let _ = private_dir("$dir/configurations")?
+            let file = "$dir/configurations/config_$name"
+            if metadata(file)? is .Some(st) {
+                if st.kind != .File || st.nlink != 1 { fail invalid() }
+            } else {
+                let fd = std.sys.Fs.open(file, .CreateNew)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.set_file_mode(fd, 384)?
+                changes.push("Created gcloud configuration → $name")
+            }
+        }
+    }
+}

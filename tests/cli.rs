@@ -25,7 +25,10 @@ mod skill;
 mod statusline;
 #[path = "cli/verification.rs"]
 mod verification;
-const GUISE: &str = env!("CARGO_BIN_EXE_guise");
+const GUISE: &str = match option_env!("GUISE_TEST_BINARY") {
+    Some(path) => path,
+    None => env!("CARGO_BIN_EXE_guise"),
+};
 struct Home(TempDir);
 fn success(out: Output) -> String {
     assert!(

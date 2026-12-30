@@ -1,0 +1,219 @@
+namespace guise
+
+priv struct Resource {
+    key: str,
+    label: str,
+    source: str,
+    local: str,
+    marker: str,
+    enabled: bool,
+    import_md: bool,
+    directory: bool,
+}
+
+priv fn resource(paths: Paths, p: Target, id: str, key: str) -> Resource fails { Problem } {
+    let dir = directory(paths, p, id)?
+    let root = if id == "pi" { ".pi/agent" } else { ".$id" }
+    let label = match key {
+        "instructions" => match id {
+            "claude" => "CLAUDE.md",
+            "gemini" => "GEMINI.md",
+            _ => "AGENTS.md",
+        },
+        "settings" | "statusline" => "settings.json",
+        "config" => "config.toml",
+        _ => key.clone(),
+    }
+    Resource {
+        key: key.clone(), label: label.clone(), source: "${paths.home}/$root/$label", local: "$dir/$label",
+        marker: "$dir/.guise-shared-$key", enabled: flag(effective(p, id), "share_$key")?,
+        import_md: id == "claude" && key == "instructions", directory: label == key,
+    }
+}
+
+priv fn sharing_overview(paths: Paths, c: Config) -> str needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    let active = current(c, paths)?.profile ?? ""
+    let names: Vec<str> = []
+    if !active.is_empty() { names.push(base(active).clone()) }
+    for name in c.names { if !names.contains(name) { names.push(name.clone()) } }
+    let out = ""
+    for name in names {
+        let p = target(c, name)?
+        let heading = false
+        for id in p.tools {
+            let fields = resources(id)
+            if fields.is_empty() { continue }
+            if !heading {
+                if !out.is_empty() { out.push("\n") }
+                if base(active) == name { out.push("● ") }
+                out.push("$name\n")
+                heading = true
+            }
+            out.push("  $id\n")
+            for key in fields {
+                out.push("    ")
+                std.text.push_pad_end(mut out, key, 14, std.text.Char(' '))
+                out.push(if flag(effective(p, id), "share_$key")? { "shared\n" } else { "not shared\n" })
+            }
+        }
+    }
+    if out.is_empty() { return "No enabled tools support sharing.\n" }
+    out
+}
+
+priv fn content(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.read_text(path) catch { _ => fail Problem { message: "cannot read shared resource" } }
+}
+
+priv fn sensitive_json(doc: std.json.Value) -> bool {
+    if doc is .Object { keys: names, values } {
+        let suffixes: Vec<str> = ["apikey", "accesstoken", "refreshtoken", "authtoken", "bearertoken", "password", "secret", "privatekey", "authorization", "oauthtoken"]
+        for i in 0..names.len() {
+            let key = std.text.replace(std.text.replace(std.text.ascii_lower_str(names.get(i)), "-", ""), "_", "")
+            match key {
+                "token" | "credentials" | "tokens" | "httpheaders" | "headers" | "env" => return true,
+                _ => (),
+            }
+            for suffix in suffixes { if key.ends_with(suffix) { return true } }
+            if sensitive_json(values.get(i)) { return true }
+        }
+    }
+    if doc is .List(items) {
+        for i in 0..items.len() { if sensitive_json(items.get(i)) { return true } }
+    }
+    false
+}
+
+priv fn validate_source(r: Resource) needs { std.sys.Fs } fails { Problem } {
+    let resolved = canonical(r.source)?
+    let .Some(st) = metadata(resolved)? else {
+        fail Problem { message: "missing shared ${r.key}; create ${r.source} or run interactively" }
+    }
+    if r.directory {
+        if st.kind != .Dir { fail invalid() }
+    } else if st.kind != .File || st.nlink != 1 { fail invalid() }
+    match std.path.file_name(resolved) ?? "" {
+        "auth.json" | ".credentials.json" | "oauth_creds.json" | "credentials" | "hosts.yml" | ".env" => fail invalid(),
+        _ => (),
+    }
+    if r.key == "settings" || r.key == "config" {
+        let raw = content(r.source)?
+        let text = if r.key == "config" { toml.encode_json(parse_doc(raw)?, false) } else { raw.clone() }
+        let doc = std.json.Value.parse(text) catch { _ => fail invalid() }
+        if sensitive_json(doc) { fail Problem { message: "refusing to share credential or environment fields" } }
+    }
+}
+
+priv fn import_instructions(r: Resource, apply: bool) -> bool needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let directive = "@~/.claude/CLAUDE.md"
+    let block = "<!-- guise: shared instructions -->\n$directive\n<!-- /guise -->\n\n"
+    let created = "<!-- guise: shared instructions file -->\n$directive\n<!-- /guise -->\n\n"
+    let .Some(st) = metadata(r.local)? else {
+        if r.enabled && apply { save(r.local, created)? }
+        return r.enabled
+    }
+    if st.kind == .Symlink {
+        if r.enabled && canonical(r.local)? != canonical(r.source)? { fail invalid() }
+        return false
+    }
+    check_private(r.local)?
+    let text = content(r.local)?
+    if r.enabled {
+        for line in std.text.split(text, "\n") { if std.text.trim(line) == directive { return false } }
+        if apply { save(r.local, "$block$text")? }
+    } else if text == created {
+        if apply { std.sys.Fs.remove(r.local)? }
+    } else if text.starts_with(block) || text.starts_with(created) {
+        let len = if text.starts_with(block) { block.len() } else { created.len() }
+        if apply { save(r.local, text[len..].clone())? }
+    } else { return false }
+    true
+}
+
+priv fn sync_resource(r: Resource, apply: bool) -> bool needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if r.enabled { validate_source(r)? }
+    if r.import_md { return import_instructions(r, apply)? }
+    check_private(r.marker)?
+    if r.key == "statusline" { return sync_statusline(r, apply)? }
+    let stamp = "guise: shared ${r.key}\n"
+    let marked = metadata(r.marker)?.is_some()
+    if marked && content(r.marker)? != stamp { fail Problem { message: "unexpected sharing marker" } }
+    let local = metadata(r.local)?
+    if r.enabled {
+        if local is .Some(st) {
+            if st.kind != .Symlink || canonical(r.local)? != canonical(r.source)? {
+                fail Problem { message: "refusing to replace ${r.local}" }
+            }
+            return false
+        }
+        if apply {
+            std.sys.Fs.symlink(r.source, r.local)?
+            save(r.marker, stamp) catch {
+                e => { std.sys.Fs.remove(r.local)?; fail e },
+            }
+        }
+        return true
+    }
+    if !marked { return false }
+    if apply {
+        if local is .Some(st) && st.kind == .Symlink && std.sys.Fs.read_link(r.local)? == r.source {
+            std.sys.Fs.remove(r.local)?
+        }
+        std.sys.Fs.remove(r.marker)?
+    }
+    true
+}
+
+priv fn sync_shares(paths: Paths, p: Target, id: str, mut changes: Vec<str>) needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    if tool_scope(p, id) == "inherited" { return }
+    let opts = effective(p, id)
+    if id == "claude" && flag(opts, "share_statusline")? && flag(opts, "share_settings")? { fail invalid() }
+    let pending: Vec<Resource> = []
+    for key in resources(id) {
+        let r = resource(paths, p, id, key)?
+        if sync_resource(r, false)? { pending.push(r) }
+    }
+    for r in pending {
+        if sync_resource(r, true)? {
+            let verb = if r.enabled { "Shared" } else { "Unshared" }
+            let label = if r.key == "statusline" { "statusLine" } else { r.label.clone() }
+            changes.push("$verb $label → ${p.name}")
+        }
+    }
+}
+
+priv fn share(paths: Paths, c: Config, raw: str, args: Vec<str>) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Problem, std.sys.IoError } {
+    if args.len() != 4 { fail Problem { message: "expected target, tool and resource" } }
+    let name = qualify(c, paths, args[1])?
+    if name.ends_with(":") { fail Problem { message: "use the parent profile name to edit it" } }
+    let p = target(c, name)?
+    let id = tool_id(args[2])?
+    let key = args[3].clone()
+    if !p.tools.contains(id) { fail disabled(id, name) }
+    if tool_scope(p, id) == "inherited" { fail Problem { message: "manage inherited sharing on the parent profile" } }
+    if !resources(id).contains(key) { fail Problem { message: "$id cannot share $key" } }
+    let enabled = args[0] == "share"
+    let changed = enabled != flag(effective(p, id), "share_$key")?
+    let doc = raw.clone()
+    if changed {
+        let path = if p.environment.is_empty() { "profiles.${p.parent}" } else { "profiles.${p.parent}.environments.${p.environment}" }
+        put(mut doc, "$path.$id.share_$key", if enabled { "true" } else { "false" })?
+    }
+    let updated = config(parse_doc(doc)?)?
+    validate(paths, updated)?
+    let next = target(updated, name)?
+    if enabled { prepare_source(resource(paths, next, id, key)?)? }
+    let _ = private_dir(directory(paths, next, id)?)?
+    let changes: Vec<str> = []
+    sync_shares(paths, next, id, mut changes)?
+    if changed {
+        save("${paths.config}/guise/config.toml", doc)?
+        if changes.is_empty() {
+            let verb = if enabled { "Enabled" } else { "Disabled" }
+            changes.push("$verb $key sharing → $name")
+        }
+    }
+    if changes.is_empty() { changes.push("Already up to date") }
+    "✓ ${std.text.join(changes, "\n✓ ")}\n"
+}

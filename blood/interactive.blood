@@ -1,0 +1,57 @@
+namespace guise
+
+priv fn prompt(label: str) -> str needs { std.sys.Stdio, std.sys.Tty } fails { Problem } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) {
+        fail Problem { message: "run interactively in a terminal" }
+    }
+    let bytes = std.sys.Tty.prompt_no_echo(label, 4096) catch { _ => fail Problem { message: "cancelled" } }
+    bytes.to_str() catch { _ => fail invalid() }
+}
+
+priv fn choose(c: Config) -> str needs { std.sys.Stdio, std.sys.Tty } fails { Problem } {
+    if c.names.is_empty() { fail Problem { message: "no profiles" } }
+    if !std.sys.Stdio.is_tty(2) { fail Problem { message: "switch requires a terminal" } }
+    for i in 0..c.names.len() { std.sys.Stdio.eprintln("  ${i + 1}  ${c.names[i]}") }
+    let index = std.num.parse_u64(prompt("Profile number: ")?) ?? 0
+    if index == 0 || index > c.names.len() { fail Problem { message: "invalid selection" } }
+    c.names[index - 1].clone()
+}
+
+priv fn confirm(label: str) needs { std.sys.Stdio, std.sys.Tty } fails { Problem } {
+    let answer = std.text.ascii_lower_str(prompt("$label [y/N] ")?)
+    if answer != "y" && answer != "yes" { fail Problem { message: "cancelled" } }
+}
+
+priv fn prepare_source(r: Resource) needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Problem, std.sys.IoError } {
+    if metadata(r.source)?.is_some() || r.import_md || r.key == "statusline" { return }
+    if metadata(r.local)?.is_some() { fail Problem { message: "local resource already exists" } }
+    confirm("Create ${r.source}?")?
+    let parent = std.path.parent(r.source) catch { _ => fail invalid() }
+    let _ = private_dir(parent)?
+    if r.directory { let _ = private_dir(r.source)? }
+    else {
+        let fd = std.sys.Fs.open(r.source, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.set_file_mode(fd, 384)?
+        if r.source.ends_with(".json") { std.sys.Fs.write_all(fd, "{}\n")? }
+    }
+}
+
+priv fn purge_candidates(paths: Paths, p: Target) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Problem } {
+    let dirs: Vec<str> = []
+    for id in p.tools {
+        if tool_scope(p, id) == "inherited" { continue }
+        if effective(p, id).get("config_dir").is_some() { fail Problem { message: "refusing to purge custom directory" } }
+        let dir = directory(paths, p, id)?
+        if metadata(dir)? is .Some(st) {
+            if st.kind != .Dir || canonical(dir)? != dir { fail Problem { message: "unsafe purge path" } }
+            dirs.push(dir.clone())
+        }
+    }
+    if !dirs.is_empty() {
+        let list = std.text.join(dirs, ", ")
+        confirm("Permanently delete $list?")?
+    }
+    dirs
+}

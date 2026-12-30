@@ -1,0 +1,83 @@
+namespace guise
+
+priv fn json_fields(path: str) -> Map<str, std.json.Value> needs { std.sys.Fs } fails { Problem } {
+    let doc = std.json.Value.parse(content(path)?) catch { _ => fail invalid() }
+    let .Object { keys: names, values } = doc else { fail invalid() }
+    let result: Map<str, std.json.Value> = Map.new()
+    for i in 0..names.len() {
+        if result.contains(names.get(i)) { fail invalid() }
+        result.insert(names.get(i).clone(), values.get(i).clone())
+    }
+    result
+}
+
+priv fn status_digest(value: std.json.Value) -> str fails { Problem } {
+    let .Object { keys: names, .. } = value else { fail invalid() }
+    let cmd = json_string(value, "command")
+    if json_string(value, "type") != "command" || std.text.trim(cmd).is_empty() || cmd.contains("\0") { fail invalid() }
+    let sorted: Vec<str> = []
+    for i in 0..names.len() {
+        let key = names.get(i).clone()
+        if sorted.contains(key) { fail invalid() }
+        if key == "padding" {
+            let n = value.get(key) catch { _ => fail invalid() }
+            if n.as_u64().is_none() { fail invalid() }
+        } else if key != "command" && key != "type" { fail invalid() }
+        sorted.push(key)
+    }
+    sorted.sort()
+    let builder = std.json.object()
+    for key in sorted { builder.push(key.clone(), value.get(key) catch { _ => fail invalid() }) }
+    std.enc.hex_str(std.crypto.sha256(std.json.encode(builder.finish())))
+}
+
+@derive(std.Json)
+priv struct Signature {
+    key: str,
+    digest: str,
+    created_file: bool,
+}
+
+priv fn sync_statusline(r: Resource, apply: bool) -> bool needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let marked = metadata(r.marker)?.is_some()
+    if !marked && !r.enabled { return false }
+    check_private(r.local)?
+    let exists = metadata(r.local)?.is_some()
+    let fields: Map<str, std.json.Value> = if exists { json_fields(r.local)? } else { Map.new() }
+    let current = fields.lookup("statusLine")
+    let owned = false
+    let created = !exists
+    let digest = ""
+    if marked {
+        let signature = json_fields(r.marker)?
+        let .Some(.Str(hash)) = signature.lookup("digest") else { fail invalid() }
+        let .Some(.Bool(created_file)) = signature.lookup("created_file") else { fail invalid() }
+        if signature.lookup("key") != .Some(.Str("statusLine")) || hash.len() != 64 { fail invalid() }
+        digest = hash.clone()
+        if current is .Some(v) { owned = (status_digest(v) ?? "") == digest }
+        if owned && created_file { created = true }
+    }
+    if !r.enabled {
+        if apply {
+            if owned {
+                let _ = fields.remove("statusLine")
+                if created && fields.is_empty() { std.sys.Fs.remove(r.local)? }
+                else { save(r.local, "${std.json.encode(fields)}\n")? }
+            }
+            std.sys.Fs.remove(r.marker)?
+        }
+        return true
+    }
+    if current.is_some() && !owned { fail Problem { message: "local statusLine is unmanaged or edited" } }
+    let source = json_fields(r.source)?
+    let .Some(shared) = source.lookup("statusLine") else { fail Problem { message: "missing statusLine" } }
+    let hash = status_digest(shared)?
+    if owned && hash == digest { return false }
+    if apply {
+        let signature = Signature { key: "statusLine", digest: hash, created_file: created }
+        fields.insert("statusLine", shared)
+        save(r.local, "${std.json.encode(fields)}\n")?
+        save(r.marker, std.json.encode(signature))?
+    }
+    true
+}

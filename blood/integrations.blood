@@ -1,0 +1,170 @@
+namespace guise
+
+priv fn opencode(paths: Paths, root: toml.Value, c: Config) -> str needs { std.sys.Fs } fails { Problem } {
+    if automatic(c, paths, canonical(".")?)?.profile is .Some(name) {
+        let p = target(c, name)?
+        if p.tools.contains("claude") {
+            let dir = directory(paths, p, "claude")?
+            return "{\"configDir\":${std.json.encode(dir)}}\n"
+        }
+        if string_field(table(root, "settings")?, "unconfigured", "deny")? != "passthrough" {
+            fail Problem { message: "Claude is not enabled for $name" }
+        }
+    }
+    "{}\n"
+}
+
+priv fn plugin(paths: Paths, action: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let marker = "// Managed by guise opencode --install\n"
+    let dir = "${paths.config}/opencode/plugins"
+    let file = "$dir/guise.js"
+    check_private(file)?
+    let exists = metadata(file)?.is_some()
+    let old = if exists { std.sys.Fs.read_text(file) catch { _ => fail invalid() } } else { "" }
+    if exists && !old.starts_with(marker) { fail Problem { message: "unmanaged $file" } }
+    if action == "--uninstall" {
+        if exists { std.sys.Fs.remove(file)? }
+        return "✓ OpenCode plugin removed\n"
+    }
+    if action != "--install" { fail invalid() }
+    let script = """
+    import { execFile } from "node:child_process"
+    import { promisify } from "node:util"
+
+    export default {
+      id: "guise.claude-agent",
+      async setup(ctx) {
+        const id = "claude-agent"
+        let settings
+        try {
+          const { stdout } = await promisify(execFile)(GUISE_EXECUTABLE, ["opencode"], {
+            cwd: ctx.location.directory,
+            timeout: 5000,
+          })
+          settings = JSON.parse(stdout)
+        } catch (error) {
+          // An untrusted project or disabled tool must not inherit the server login.
+          console.error("Guise: Claude Agent unavailable:", error.message)
+          await ctx.provider.transform(editor => editor.remove(id))
+          return
+        }
+        if (!settings.configDir) return
+        await ctx.provider.transform(editor => {
+          if (!editor.get(id)) return
+          editor.update(id, provider => {
+            provider.settings = { ...provider.settings, configDir: settings.configDir }
+          })
+        })
+      },
+    }
+    """
+    let content = "$marker${std.text.replace(script, "GUISE_EXECUTABLE", std.json.encode(binary_path()?))}\n"
+    if content != old {
+        let _ = private_dir(dir)?
+        save(file, content)?
+    }
+    "✓ OpenCode plugin installed\n"
+}
+
+priv fn completions(shell: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    check_shell(shell)?
+    let script = match shell {
+        "fish" => """
+        function _guise_complete
+            set -l words (commandline -opc)
+            set -l current (commandline -ct)
+            if test "$$words[2]" = exec; and test "$$words[4]" = --
+                if test (count $$words) -eq 4
+                    __fish_complete_command "$$current"
+                end
+                return
+            end
+            if test "$$words[2]" = bind; and test (count $$words) -eq 3
+                __fish_complete_directories "$$current"
+                return
+            end
+            if test "$$words[2]" = unbind; and test (count $$words) -eq 2
+                __fish_complete_directories "$$current"
+                return
+            end
+            @GUISE@ __complete -- $$words[2..-1] "$$current" 2>/dev/null
+        end
+        complete -c guise -f -a '(_guise_complete)'
+        """,
+        "bash" => """
+        _guise_complete() {
+            local cur="$${COMP_WORDS[COMP_CWORD]}" item
+            local -a words
+            COMPREPLY=()
+            # Readline splits targets at ':'. Reassemble them for the CLI but
+            # replace only the fragment after the last word break.
+            local -a COMP_WORDS=("$${COMP_WORDS[@]}")
+            local COMP_CWORD=$$COMP_CWORD i trim=
+            for ((i=2; i<=COMP_CWORD; i++)); do
+                [[ $${COMP_WORDS[i]} == : ]] || continue
+                local start=$$i head=:
+                if (( i>2 )) && [[ $${COMP_WORDS[i-1]} != create && $${COMP_WORDS[i-1]} != rename && $${COMP_WORDS[i-1]} != delete && $${COMP_WORDS[i-1]} != *:* ]]; then
+                    start=$$((i-1)); head="$${COMP_WORDS[start]}:"
+                fi
+                if (( i+1>=COMP_CWORD )); then trim=$$head; fi
+                if (( i<COMP_CWORD )); then ((i+=1)); head="$${head}$${COMP_WORDS[i]}"; fi
+                COMP_WORDS=("$${COMP_WORDS[@]:0:start}" "$$head" "$${COMP_WORDS[@]:i+1}")
+                COMP_CWORD=$$((COMP_CWORD-i+start))
+                i=$$start
+            done
+            cur="$${COMP_WORDS[COMP_CWORD]}"
+            if [[ $${COMP_WORDS[1]-} == exec && $${COMP_WORDS[3]-} == -- && $$COMP_CWORD -ge 4 ]]; then
+                if [[ $$COMP_CWORD == 4 ]]; then
+                    while IFS= read -r item; do COMPREPLY+=("$$item"); done < <(compgen -c -- "$$cur")
+                fi
+                return 0
+            fi
+            if [[ ( $${COMP_WORDS[1]-} == bind && $$COMP_CWORD == 3 ) ||
+                  ( $${COMP_WORDS[1]-} == unbind && $$COMP_CWORD == 2 ) ]]; then
+                type compopt &>/dev/null && compopt -o filenames 2>/dev/null
+                while IFS= read -r item; do COMPREPLY+=("$$item"); done < <(compgen -d -- "$$cur")
+                return 0
+            fi
+            words=("$${COMP_WORDS[@]:1:COMP_CWORD-1}")
+            if [[ $${words[0]-} == create && $${words[$${#words[@]}-1]-} == = ]]; then
+                unset 'words[$${#words[@]}-1]'
+            fi
+            while IFS= read -r item; do COMPREPLY+=("$${item#"$$trim"}"); done < <(
+                @GUISE@ __complete -- "$${words[@]}" "$$cur" 2>/dev/null
+            )
+        }
+        complete -F _guise_complete guise
+        """,
+        _ => """
+        _guise_complete() {
+            emulate -L zsh
+            local -a candidates prior
+            if [[ $$words[2] == exec && $$words[4] == -- && CURRENT -ge 5 ]]; then
+                (( CURRENT == 5 )) && _command_names
+                return
+            fi
+            if [[ ( $$words[2] == bind && CURRENT == 4 ) || ( $$words[2] == unbind && CURRENT == 3 ) ]]; then
+                _files -/
+                return
+            fi
+            prior=("$${(@)words[2,CURRENT-1]}")
+            candidates=("$${(@f)$$(@GUISE@ __complete -- "$${prior[@]}" "$$PREFIX" 2>/dev/null)}")
+            compadd -- "$${candidates[@]}"
+        }
+        _guise_register_completion() {
+            if (( $$+functions[compdef] )); then
+                compdef _guise_complete guise
+                add-zsh-hook -d precmd _guise_register_completion 2>/dev/null || true
+            fi
+        }
+        autoload -Uz add-zsh-hook
+        if (( $$+functions[compdef] )); then
+            _guise_register_completion
+        else
+            add-zsh-hook precmd _guise_register_completion
+        fi
+        """,
+    }
+    let text = std.text.replace(script, "@GUISE@", quote(shell, binary_path()?))
+    "$text\n"
+}

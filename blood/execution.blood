@@ -1,0 +1,230 @@
+namespace guise
+
+priv fn adapter(bin: str) -> Option<str> {
+    match bin {
+        "gh" => .Some("github"),
+        "vc" => .Some("vercel"),
+        "github" => .None,
+        _ => if known_tool(bin) { .Some(bin.clone()) } else { .None },
+    }
+}
+
+priv fn search(paths: Paths) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let .Some(path) = std.sys.Env.var("PATH") else { fail Problem { message: "PATH not set" } }
+    let skip = canonical("${paths.data}/guise/shims")?
+    let dirs: Vec<str> = []
+    for dir in std.text.split(path, ":") {
+        if !dir.is_empty() && (canonical(dir) ?? dir.clone()) != skip { dirs.push(dir.clone()) }
+    }
+    dirs
+}
+
+priv fn usable(path: str) -> bool needs { std.sys.Fs } {
+    let resolved = canonical(path) ?? path.clone()
+    let st = std.sys.Fs.stat(resolved) catch { std.sys.IoError { .. } => return false }
+    st.kind == .File && (st.mode & 73) != 0
+}
+
+priv fn find_program(dirs: Vec<str>, bin: str) -> Option<str> needs { std.sys.Fs } {
+    for dir in dirs {
+        let path = std.path.join(dir, bin)
+        if usable(path) { return .Some(path) }
+    }
+    .None
+}
+
+priv fn mise_lookup(mise: str, dirs: Vec<str>, bin: str) -> Option<str>
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Problem } {
+    let cmd = std.sys.command(mise)
+    cmd.args = ["which", bin.clone()]
+    let env: Vec<str> = []
+    let replaced: Vec<str> = ["PATH", "MISE_OFFLINE", "MISE_AUTO_INSTALL", "MISE_UPGRADE_AUTO_PRUNE", "MISE_LOCKFILE_AUTO_PRUNE"]
+    for entry in std.sys.Env.snapshot().entries_bytes() {
+        let key = entry.key.to_str() catch { _ => fail invalid() }
+        if !replaced.contains(key) {
+            let value = entry.value.to_str() catch { _ => fail invalid() }
+            env.push("$key=$value")
+        }
+    }
+    env.push("PATH=${std.text.join(dirs, ":")}")
+    env.push("MISE_OFFLINE=1")
+    env.push("MISE_AUTO_INSTALL=0")
+    env.push("MISE_UPGRADE_AUTO_PRUNE=0")
+    env.push("MISE_LOCKFILE_AUTO_PRUNE=0")
+    cmd.env = .Some(env)
+    let output = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } => return .None,
+        _ => fail Problem { message: "cannot run mise" },
+    }
+    let path = std.text.trim_end(output.stdout)
+    if !path.starts_with("/") || !usable(path) {
+        fail Problem { message: "mise returned an invalid $bin executable" }
+    }
+    .Some(path)
+}
+
+priv fn resolve(paths: Paths, root: toml.Value, bin: str) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Problem } {
+    if adapter(bin).is_none() { fail Problem { message: "unknown executable: $bin" } }
+    let dirs = search(paths)?
+    let mode = string_field(table(root, "settings")?, "resolver", "auto")?
+    let found: Option<str> = .None
+    if mode != "path" {
+        if find_program(dirs, "mise") is .Some(mise) {
+            found = mise_lookup(mise, dirs, bin)?
+        } else if mode == "mise" { fail Problem { message: missing_mise() } }
+    }
+    if found.is_none() {
+        if mode == "mise" { fail Problem { message: "mise could not resolve $bin" } }
+        found = find_program(dirs, bin)
+    }
+    let .Some(path) = found else { fail Problem { message: "$bin not found; install it or check PATH" } }
+    let me = std.sys.Fs.stat(binary_path()?) catch { _ => fail Problem { message: "cannot inspect Guise executable" } }
+    let tool = std.sys.Fs.stat(canonical(path)?) catch { _ => fail invalid() }
+    if me.dev == tool.dev && me.inode == tool.inode { fail Problem { message: "recursive shim for $bin" } }
+    path
+}
+
+priv fn guard(args: Vec<str>, flags: Vec<str>) fails { Problem } {
+    for arg in args {
+        if arg == "--" { break }
+        for key in flags {
+            if arg == key || arg.starts_with("$key=") || (key.len() == 2 && arg.starts_with(key)) {
+                fail Problem { message: "$key conflicts with the selected profile" }
+            }
+        }
+    }
+}
+
+priv fn inject(mut argv: Vec<str>, mut values: Map<str, str>, id: str, p: Target, dir: str, args: Vec<str>) fails { Problem } {
+    let opts = effective(p, id)
+    let first = args.get_cloned(0) ?? ""
+    match id {
+        "aws" => { values.insert("HOME", "$dir/cli-home") },
+        "github" => {
+            if !p.tools.contains("git") && first == "auth" { values.insert("GIT_CONFIG_GLOBAL", "$dir/gitconfig") }
+        },
+        "git" => {
+            let flags: Vec<str> = ["user.useConfigOnly=true"]
+            if opts.get_str("name") is .Some(name) {
+                flags.push("user.name=$name")
+                let email = string_field(opts, "email", "")?
+                flags.push("user.email=$email")
+            }
+            if opts.get_str("signing_key") is .Some(key) {
+                flags.push("gpg.format=ssh")
+                flags.push("commit.gpgsign=true")
+                flags.push("user.signingkey=$key")
+            }
+            if p.tools.contains("github") {
+                let host = values.lookup("GH_HOST") ?? "github.com"
+                flags.push("credential.https://$host.helper=")
+                flags.push("credential.https://$host.helper=!gh auth git-credential")
+            }
+            for value in flags {
+                argv.push("-c")
+                argv.push(value.clone())
+            }
+        },
+        "vercel" => {
+            guard(args, ["--global-config", "-Q", "--token", "-t"])?
+            argv.push("--global-config")
+            argv.push(dir.clone())
+            if first != "login" && first != "logout" && opts.get_str("scope") is .Some(team) {
+                guard(args, ["--scope", "--team", "-S"])?
+                argv.push("--scope")
+                argv.push(team.clone())
+            }
+        },
+        "kubectl" => {
+            guard(args, ["--kubeconfig", "--cache-dir", "--user", "--token", "--server", "--cluster"])?
+            argv.push("--cache-dir")
+            argv.push("$dir/cache")
+            if opts.get_str("context") is .Some(context) {
+                guard(args, ["--context"])?
+                argv.push("--context")
+                argv.push(context.clone())
+            }
+            if opts.get_str("namespace") is .Some(ns) {
+                guard(args, ["--namespace", "-n"])?
+                argv.push("--namespace")
+                argv.push(ns.clone())
+            }
+        },
+        _ => (),
+    }
+}
+
+priv fn shim_name() -> Option<str> needs { std.sys.Env } {
+    let .Some(raw) = std.os.argv0_bytes() else { return .None }
+    let bin = std.path.file_name(raw.to_str() ?? "") ?? ""
+    if adapter(bin).is_some() { return .Some(bin) }
+    .None
+}
+
+priv fn execute(paths: Paths, root: toml.Value, c: Config, args: Vec<str>, shim: Option<str>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Problem } {
+    let (selection, bin, tail) = if shim is .Some(program) {
+        (current(c, paths)?, program.clone(), args.clone())
+    } else {
+        if args.len() < 4 || args[2] != "--" { fail Problem { message: "usage: guise exec <target> -- <command>" } }
+        (select(c, qualify(c, paths, args[1])?, "explicit")?, args[3].clone(), args[4..].to_vec())
+    }
+    let env = if selection.profile is .Some(name) { plan(paths, target(c, name)?)? }
+        else { Plan { values: Map.new(), unset: [], fallback_risk: false } }
+    if env.fallback_risk && !(bin == "gcloud" && (tail == ["auth", "login"] || tail == ["auth", "application-default", "login"])) {
+        fail Problem { message: "profile has no ADC but default ADC exists; SDKs may use another identity. Run guise login ${selection.profile ?? ""} gcloud --adc" }
+    }
+    let process = std.sys.Env.snapshot()
+    for key in std.text.split(process.get("GUISE_MANAGED_ENV") ?? "", ":") {
+        if allowed(key) || reserved(key) { process = process.unset(key) }
+    }
+    for key in env.unset { process = process.unset(key) }
+    process = process.unset("GUISE_ACTIVE_TARGET")
+    process = process.unset("GUISE_ACTIVE_PROFILE")
+    process = process.unset("GUISE_ACTIVE_ENVIRONMENT")
+    let values = env.values.clone()
+    let managed = union(values.keys_view().to_vec(), env.unset)
+    values.insert("GUISE_MANAGED_ENV", std.text.join(managed, ":"))
+    let argv: Vec<str> = []
+    if selection.profile is .Some(name) {
+        let p = target(c, name)?
+        values.insert("GUISE_ACTIVE_PROFILE", p.parent.clone())
+        values.insert("GUISE_ACTIVE_TARGET", name.clone())
+        if !p.environment.is_empty() { values.insert("GUISE_ACTIVE_ENVIRONMENT", p.environment.clone()) }
+        if shim.is_none() {
+            process = process.unset("GUISE_SESSION_DISABLED")
+            values.insert("GUISE_SESSION_OVERRIDE", name.clone())
+            let shims = "${paths.data}/guise/shims"
+            if metadata(shims)? is .Some(st) && st.kind == .Dir {
+                let dirs = search(paths)?
+                values.insert("PATH", "$shims:${std.text.join(dirs, ":")}")
+            }
+        }
+        if adapter(bin) is .Some(id) {
+            if p.tools.contains(id) {
+                inject(mut argv, mut values, id, p, directory(paths, p, id)?, tail)?
+            } else if string_field(table(root, "settings")?, "unconfigured", "deny")? != "passthrough" {
+                fail disabled(id, name)
+            }
+        }
+    }
+    let program = if adapter(bin).is_some() {
+        let depth = std.num.parse_u8(process.get("GUISE_SHIM_DEPTH") ?? "0") ?? 0
+        if depth >= 8 { fail Problem { message: "shim recursion limit reached" } }
+        values.insert("GUISE_SHIM_DEPTH", "${depth + 1}")
+        resolve(paths, root, bin)?
+    } else if bin.contains("/") {
+        bin.clone()
+    } else {
+        let .Some(path) = std.sys.which(bin, .BinaryOnly) else { fail Problem { message: "$bin not found" } }
+        path
+    }
+    let command: Vec<str> = [program.clone()]
+    for arg in argv { command.push(arg.clone()) }
+    for arg in tail { command.push(arg.clone()) }
+    for key in values.keys_view() {
+        process = process.set(key, values.lookup(key) ?? "") catch { _ => fail invalid() }
+    }
+    std.sys.exec_replace(program, command, process) catch { _ => fail Problem { message: "cannot execute $bin" } }
+}

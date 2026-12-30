@@ -65,6 +65,37 @@ run = "cargo test --locked"
 description = "Check formatting, lint and run tests"
 depends = ["fmt:check", "lint", "test"]
 
+[tasks."blood:build"]
+description = "Build the standalone Blood binary without installing it"
+run = '''
+set -eu
+mkdir -p target
+cd blood
+blood --frozen build --release -o ../target/guise-blood
+'''
+
+[tasks."blood:install"]
+description = "Back up local Rust Guise and switch to Blood"
+depends = ["blood:build"]
+run = "python3 blood/install.py install"
+
+[tasks."blood:restore"]
+description = "Restore the saved local Rust Guise binary"
+run = "python3 blood/install.py restore"
+
+[tasks."blood:check"]
+description = "Check Blood and run the same CLI suite against both implementations"
+depends = ["blood:build", "release"]
+run = '''
+set -eu
+(cd blood && blood --frozen check && blood --frozen lint && blood --frozen test --engine native)
+cargo test --locked --test cli
+GUISE_TEST_BINARY="$PWD/target/guise-blood" cargo test --locked --test cli
+python3 blood/parity.py
+python3 blood/interactive.py
+python3 blood/install_test.py
+'''
+
 [tasks.bench]
 description = "Measure local CLI and shim performance"
 depends = ["release"]
