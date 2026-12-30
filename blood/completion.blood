@@ -1,0 +1,137 @@
+namespace guise
+
+priv fn resources(id: str) -> Vec<str> {
+    match id {
+        "claude" => ["instructions", "rules", "skills", "plugins", "settings", "statusline"],
+        "codex" => ["instructions", "rules", "skills", "config"],
+        "pi" => ["instructions", "skills", "extensions", "themes", "settings"],
+        "gemini" => ["instructions", "settings", "skills", "extensions"],
+        _ => [],
+    }
+}
+
+priv fn candidates(items: Vec<str>, prefix: str) -> str {
+    let sorted = items.clone()
+    sorted.sort()
+    let output = ""
+    for item in sorted {
+        if item.starts_with(prefix) { output.push("$item\n") }
+    }
+    output
+}
+
+priv fn complete(paths: Paths, words: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    if words.is_empty() { return "" }
+    let i = words.len() - 1
+    let cmd = words[0].clone()
+    let prefix = words[i].clone()
+    if i == 0 {
+        return candidates(std.text.split("activate add auto bind bindings completions create current delete diff doctor env environment exec explain help inherit init isolate list login off opencode remove rename reshim set share shims show status switch trust unbind unset unshare untrust use verify", " "), prefix)
+    }
+    if words[i - 1] == "--description" || words[0..i].to_vec().contains("--") { return "" }
+    if cmd == "environment" && i == 1 { return candidates(["list", "create", "rename", "delete"], prefix) }
+    if cmd == "activate" || cmd == "completions" { return candidates(["fish", "bash", "zsh"], prefix) }
+    if cmd == "exec" && i >= 2 { return if i == 2 { candidates(["--"], prefix) } else { "" } }
+    if (prefix.starts_with("-") || cmd == "list" || cmd == "current" || cmd == "doctor" || cmd == "opencode") && !prefix.starts_with("--tools=") {
+        let flags: Vec<str> = match cmd {
+            "status" => ["--verify", "--show-identity", "--json", "--redacted"],
+            "verify" => ["--show-identity", "--json", "--redacted", "--account", "--project"],
+            "create" => ["--tools", "--description"],
+            "environment" => ["--tools", "--description", "--explicit-only"],
+            "set" => ["--prompt"],
+            "login" if words[i - 1] == "gcloud" => ["--adc"],
+            "delete" => ["--purge"],
+            "opencode" => ["--install", "--uninstall"],
+            "list" | "show" | "doctor" | "current" | "diff" => ["--json"],
+            _ => [],
+        }
+        if prefix.starts_with("-") { flags.push("--help") }
+        for j in 1..i { flags = without(flags, words[j]) }
+        return candidates(flags, prefix)
+    }
+    let c = config(read_config("${paths.config}/guise/config.toml")?)?
+    let result: Vec<str> = []
+    if cmd == "environment" && i == 2 && words[1] == "create" {
+        for name in c.names { if !name.contains(":") { result.push("$name:") } }
+        return candidates(result, prefix)
+    }
+    if (i == 1 && cmd != "which" && cmd != "create") || (cmd == "environment" && i == 2) || (cmd == "diff" && i == 2) {
+        let active = if cmd != "rename" && cmd != "delete" && cmd != "environment" { qualify(c, paths, ":") ?? "" } else { "" }
+        for name in c.names {
+            let p = target(c, name)?
+            if cmd == "bind" && p.explicit { continue }
+            if cmd == "environment" && (words[1] == "list") != p.environment.is_empty() { continue }
+            result.push(name.clone())
+            if !active.is_empty() && name.starts_with(active) { result.push(":${p.environment}") }
+        }
+        if cmd != "login" { return candidates(result, prefix) }
+    }
+    let create = cmd == "create" || cmd == "environment"
+    let multiple = cmd == "isolate" || cmd == "inherit"
+    if create && words[i - 1] != "--tools" && !prefix.starts_with("--tools=") { return "" }
+    let selected = if cmd == "login" && i == 1 { current(c, paths)?.profile ?? "" }
+        else if create || cmd == "which" { "" } else { qualify(c, paths, words[1])? }
+    let enabled = if selected.is_empty() { [] } else { target(c, selected)?.tools }
+    if cmd == "set" || cmd == "unset" {
+        let p = target(c, selected)?
+        if i == 2 {
+            result.push("description")
+            if p.environment.is_empty() { result.push("default_environment") }
+            else { result.push("explicit_only"); result.push("color") }
+        } else if i == 3 && cmd == "set" {
+            if words[2] == "explicit_only" { return candidates(["true", "false"], prefix) }
+            if words[2] == "default_environment" {
+                for name in c.names {
+                    let child = target(c, name)?
+                    if child.parent == p.name && !child.environment.is_empty() { result.push(child.environment.clone()) }
+                }
+            }
+            return candidates(result, prefix)
+        } else { return "" }
+    }
+    let used: Vec<str> = []
+    let start = ""
+    if create || multiple {
+        if multiple && i > 2 { used = tool_ids(words[2..i].to_vec())? }
+        let rest = if prefix.starts_with("--tools=") { start = "--tools="; prefix[8..].clone() } else { prefix.clone() }
+        let segments = std.text.split(rest, ",")
+        for j in 0..segments.len() - 1 {
+            used.push(tool_id(segments[j])?)
+            start.push("${segments[j]},")
+        }
+    }
+    for name in tool_names() {
+        let id = tool_id(name)?
+        if used.contains(id) { continue }
+        if create || cmd == "which" || (cmd == "add" && !enabled.contains(id)) {
+            result.push("$start$name")
+            continue
+        }
+        if !enabled.contains(id) { continue }
+        match cmd {
+            "login" if id != "git" && id != "kubectl" => result.push(name.clone()),
+            "verify" | "remove" if i == 2 => result.push(name.clone()),
+            "isolate" | "inherit" => {
+                let p = target(c, selected)?
+                if (tool_scope(p, id) == "inherited") == (cmd == "isolate") { result.push("$start$name") }
+            },
+            "set" | "unset" => {
+                let p = target(c, selected)?
+                for key in settings(id) {
+                    if key != "config_dir" || tool_scope(p, id) != "inherited" { result.push("$name.$key") }
+                }
+            },
+            "share" | "unshare" if !resources(id).is_empty() => {
+                let p = target(c, selected)?
+                if tool_scope(p, id) == "inherited" { continue }
+                for resource in resources(id) {
+                    if flag(effective(p, id), "share_$resource")? != (cmd == "unshare") { continue }
+                    if i == 2 { result.push(name.clone()); break }
+                    if i == 3 && words[2] == name { result.push(resource.clone()) }
+                }
+            },
+            _ => (),
+        }
+    }
+    candidates(result, prefix)
+}

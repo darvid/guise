@@ -1,0 +1,209 @@
+namespace guise
+
+priv struct Request {
+    target: str,
+    tool: str,
+    account: str,
+    project: str,
+    remote: bool,
+    reveal: bool,
+    verify: bool,
+}
+
+priv fn request(args: Vec<str>) -> Request fails { Problem } {
+    let verify = args[0] == "verify"
+    let r = Request { target: "", tool: "", account: "", project: "", remote: verify, reveal: false, verify }
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        match arg {
+            "--verify" if !verify => { r.remote = true },
+            "--show-identity" if !args.contains("--redacted") => { r.reveal = true },
+            "--redacted" => (),
+            "--account" | "--project" if verify && i < args.len() => {
+                if args[i].is_empty() || args[i].starts_with("-") { fail invalid() }
+                if arg == "--account" && r.account.is_empty() { r.account = args[i].clone() }
+                else if arg == "--project" && r.project.is_empty() { r.project = args[i].clone() }
+                else { fail invalid() }
+                i += 1
+            },
+            _ => {
+                if arg.starts_with("-") || arg.is_empty() { fail invalid() }
+                if r.target.is_empty() { r.target = arg.clone() }
+                else if verify && r.tool.is_empty() { r.tool = tool_id(arg)? }
+                else { fail invalid() }
+            },
+        }
+    }
+    if verify && r.target.is_empty() { fail Problem { message: "expected target" } }
+    if !r.project.is_empty() && r.tool != "gcloud" { fail Problem { message: "--project requires gcloud" } }
+    if !r.account.is_empty() && !settings(r.tool).contains("account") { fail invalid() }
+    r
+}
+
+priv fn evaluate(q: Probe, id: str, r: Request, auth: str, observed: str) -> (str, str, str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if auth == "unknown" { return ("unknown", "probe_unavailable", "") }
+    if auth != "authenticated" { return (auth.clone(), "", "") }
+    let options = effective(q.p, id)
+    let expectations: Vec<str> = [options.get_str("account") ?? "", r.account.clone()]
+    let asserted = false
+    for expected in expectations {
+        if expected.is_empty() { continue }
+        asserted = true
+        if observed.is_empty() { return ("unknown", "account_unavailable", "") }
+        if id == "github" && std.text.ascii_lower_str(expected) == std.text.ascii_lower_str(observed) { continue }
+        if expected != observed { return ("mismatch", "account_mismatch", "") }
+    }
+    let project = ""
+    if id == "gcloud" && (!r.project.is_empty() || options.get("project").is_some()) {
+        let result = probe(q, id, true) catch { Problem { .. } => return ("unknown", "project_unavailable", "") }
+        project = std.text.trim(result.stdout)
+        if result.status != .Code(0) || result.timed_out || !valid_identity("project", project) {
+            return ("unknown", "project_unavailable", "")
+        }
+        if (!r.project.is_empty() && r.project != project) || (options.get_str("project") ?? project.clone()) != project {
+            return ("mismatch", "project_mismatch", project)
+        }
+    }
+    if asserted { return ("matched", "", project) }
+    ("authenticated", "no_account_assertion", project)
+}
+
+priv fn inspect(paths: Paths, root: toml.Value, c: Config, args: Vec<str>, json: bool, mut exit: u8) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Problem } {
+    let r = request(args)?
+    let s = if r.target.is_empty() { current(c, paths)? } else { select(c, qualify(c, paths, r.target)?, "explicit")? }
+    let report: Map<str, std.json.Value> = Map.new()
+    report.insert("schema_version", std.json.Value.from_u64(1))
+    if !r.verify {
+        report.insert("resolver", .Str(string_field(table(root, "settings")?, "resolver", "auto")?))
+        report.insert("source", .Str(s.source.clone()))
+        report.insert("details", .Null)
+        report.insert("profile", .Null)
+        report.insert("target", .Null)
+    }
+    let .Some(name) = s.profile else {
+        if json { return "${std.json.encode(report)}\n" }
+        return if s.source == "disabled" { "Guise is off\n" } else { "No active profile\n" }
+    }
+    let p = target(c, name)?
+    if !r.tool.is_empty() && !p.tools.contains(r.tool) { fail disabled(r.tool, name) }
+    if r.verify && p.tools.is_empty() { fail invalid() }
+    let q = Probe { paths: paths.clone(), root: root.clone(), name: name.clone(), p: p.clone(), env: plan(paths, p)? }
+    let tools: Map<str, std.json.Value> = Map.new()
+    let states: Vec<str> = []
+    let output = if r.verify { "$name\n" } else { "● $name  ${source_label(paths, s.source)}\n" }
+    if !json && q.env.fallback_risk { std.sys.Stdio.eprintln("! profile has no ADC but default ADC exists; SDKs may use another identity") }
+    for id in p.tools {
+        if !r.tool.is_empty() && r.tool != id { continue }
+        let (auth, account) = observe(q, id, r.remote) ?? ("unknown", "")
+        let (state, reason, project) = if r.remote { evaluate(q, id, r, auth, account) } else { (auth.clone(), "", "") }
+        states.push(state.clone())
+        let check: Map<str, std.json.Value> = Map.new()
+        check.insert("verification", .Str(state.clone()))
+        if !reason.is_empty() { check.insert("reason", .Str(reason.clone())) }
+        if r.reveal && !account.is_empty() { check.insert("account", .Str(account.clone())) }
+        if r.reveal && !project.is_empty() { check.insert("project", .Str(project.clone())) }
+        let adc = q.env.values.contains("GOOGLE_APPLICATION_CREDENTIALS")
+        if id == "gcloud" { check.insert("adc_present", .Bool(adc)) }
+        let dir = directory(paths, p, id)?
+        let note = if r.verify { "" } else { diagnostic(paths, p, id)? }
+        let label = match if r.verify { state.clone() } else { auth.clone() } {
+            "authenticated" => if r.verify { "signed in · no account assertion" } else { "signed in" },
+            "unauthenticated" => "signed out",
+            "unsupported" => if r.verify { "unsupported" } else { "configured · $note" },
+            "mismatch" => if reason == "project_mismatch" { "project mismatch" } else { "account mismatch" },
+            "matched" => "matched",
+            _ => "unknown",
+        }
+        output.push("  ")
+        std.text.push_pad_end(mut output, id, if r.verify { 13 } else { 12 }, std.text.Char(' '))
+        if !r.verify && ((r.reveal && !account.is_empty()) || id == "gcloud") {
+            std.text.push_pad_end(mut output, label, 10, std.text.Char(' '))
+        } else { output.push(label) }
+        if !json && !r.verify && s.source != "explicit" {
+            for warning in drift(paths, id, q.env) { std.sys.Stdio.eprintln("! $warning") }
+        }
+        if r.reveal && !account.is_empty() { output.push(" · $account") }
+        if r.reveal && !project.is_empty() { output.push(" · $project") }
+        if !r.verify && id == "gcloud" { output.push(if adc { " · ADC present" } else { " · ADC missing" }) }
+        output.push("\n")
+        if !r.verify && !json && !p.environment.is_empty() {
+            let opts = effective(p, id)
+            let parts: Vec<str> = [tool_scope(p, id)]
+            for key in keys(opts)? {
+                if opts.get_str(key) is .Some(v) {
+                    let text = if private_field(key) { "<redacted>" } else { v.clone() }
+                    parts.push("$key=$text")
+                }
+            }
+            output.push("    ${std.text.join(parts, " · ")}\n")
+        }
+        if !r.verify && state == "mismatch" { output.push("! $id ${std.text.replace(reason, "_", " ")}\n") }
+        if !json { continue }
+        let value = std.json.Value.parse(std.json.encode(check)) catch { _ => fail invalid() }
+        if r.verify { tools.insert(id.clone(), value); continue }
+        let info: Map<str, std.json.Value> = Map.new()
+        info.insert("diagnostic", .Str(note))
+        if !p.environment.is_empty() {
+            let opts = effective(p, id)
+            let fields = std.json.object()
+            for key in keys(opts)? {
+                if opts.get_bool(key) is .Some(b) { fields.push(key, .Bool(b)) }
+                else {
+                    let text = if private_field(key) { "<redacted>" } else { string_field(opts, key, "")? }
+                    fields.push(key, .Str(text))
+                }
+            }
+            info.insert("settings", fields.finish())
+        }
+        info.insert("storage", .Str(tool_scope(p, id)))
+        info.insert("directory", .Str(dir.clone()))
+        info.insert("exists", .Bool(metadata(dir)?.is_some()))
+        let status: std.json.Value = match auth {
+            "authenticated" => .Bool(true),
+            "unauthenticated" => .Bool(false),
+            _ => .Null,
+        }
+        info.insert("authenticated", status)
+        if auth == "unsupported" { info.insert("configured", .Bool(true)) }
+        if id == "gcloud" { info.insert("adc_present", .Bool(adc)) }
+        if r.reveal && !account.is_empty() {
+            let field = if id == "gcloud" || id == "claude" { "email" } else { "account" }
+            info.insert(field, .Str(account.clone()))
+        }
+        if r.remote {
+            info.insert("verification", .Str(state.clone()))
+            info.insert("check", value)
+            if reason == "account_mismatch" { info.insert("account_mismatch", .Bool(true)) }
+        }
+        tools.insert(id.clone(), std.json.Value.parse(std.json.encode(info)) catch { _ => fail invalid() })
+    }
+    report.insert("target", .Str(name.clone()))
+    if r.verify {
+        let priorities: Vec<(str, u8)> = [("mismatch", 4), ("unauthenticated", 5), ("unknown", 6), ("unsupported", 7), ("authenticated", 3)]
+        let result = "matched"
+        for pair in priorities {
+            let (state, code) = pair
+            if states.contains(state) { result = state.clone(); exit = code; break }
+        }
+        report.insert("verification", .Str(result))
+        report.insert("ok", .Bool(exit == 0))
+        report.insert("adc_fallback_risk", .Bool(q.env.fallback_risk))
+        report.insert("tools", std.json.Value.parse(std.json.encode(tools)) catch { _ => fail invalid() })
+    } else if json {
+        let details: Map<str, std.json.Value> = Map.new()
+        details.insert("tools", std.json.Value.parse(std.json.encode(tools)) catch { _ => fail invalid() })
+        details.insert("name", .Str(name.clone()))
+        details.insert("description", if p.description.is_empty() { .Null } else { .Str(p.description.clone()) })
+        let names = p.variables.keys_view().to_vec()
+        names.sort()
+        details.insert("environment_keys", std.json.Value.parse(std.json.encode(names)) catch { _ => fail invalid() })
+        report.insert("profile", .Str(name.clone()))
+        report.insert("details", std.json.Value.parse(std.json.encode(details)) catch { _ => fail invalid() })
+    }
+    if json { return "${std.json.encode(report)}\n" }
+    output
+}

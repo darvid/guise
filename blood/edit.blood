@@ -1,0 +1,258 @@
+namespace guise
+
+priv fn parse_doc(raw: str) -> toml.Value fails { Problem } {
+    toml.parse(raw) catch { _ => fail Problem { message: "invalid TOML" } }
+}
+
+priv fn put(mut raw: str, path: str, literal: str) fails { Problem } {
+    raw = toml.set_value(raw, path, literal) catch { _ => fail Problem { message: "cannot update TOML setting" } }
+}
+
+priv fn erase(mut raw: str, path: str) fails { Problem } {
+    raw = toml.delete_path(raw, path) catch { _ => fail Problem { message: "setting not present on this target" } }
+}
+
+priv fn tool_id(name: str) -> str fails { Problem } {
+    if known_tool(name) { return name.clone() }
+    if adapter(name) is .Some(id) { return id }
+    let hint = ""
+    let cap: u64 = if name.len() > 4 { 2 } else { 1 }
+    for candidate in tool_names() {
+        if std.text.damerau_levenshtein(name, candidate, cap) is .Some(distance) {
+            hint = ". Did you mean $candidate?"
+            if distance == 0 { break }
+            cap = distance - 1
+        }
+    }
+    fail Problem { message: "unknown tool: $name$hint" }
+}
+
+priv fn tool_ids(parts: Vec<str>) -> Vec<str> fails { Problem } {
+    let tools: Vec<str> = []
+    for part in parts {
+        for name in std.text.split(part, ",") {
+            let id = tool_id(name)?
+            if !tools.contains(id) { tools.push(id.clone()) }
+        }
+    }
+    tools
+}
+
+priv fn without(items: Vec<str>, id: str) -> Vec<str> {
+    let result: Vec<str> = []
+    for item in items { if item != id { result.push(item.clone()) } }
+    result
+}
+
+priv fn create_target(mut raw: str, path: str, args: Vec<str>, child: bool) fails { Problem } {
+    let tools: Vec<str> = []
+    let i: u64 = 2
+    while i < args.len() {
+        let key = args[i].clone()
+        i += 1
+        if child && key == "--explicit-only" {
+            put(mut raw, "$path.explicit_only", "true")?
+            continue
+        }
+        if i >= args.len() { fail invalid() }
+        if key == "--tools" { tools = tool_ids([args[i].clone()])? }
+        else if key == "--description" { put(mut raw, "$path.description", toml.format_toml_string(args[i]))? }
+        else { fail Problem { message: "unexpected argument: $key" } }
+        i += 1
+    }
+    put(mut raw, "$path.tools", std.json.encode(tools))?
+}
+
+priv fn set_field(mut raw: str, path: str, p: Target, args: Vec<str>) needs { std.sys.Tty, std.sys.Stdio } fails { Problem } {
+    let key = args[2].clone()
+    let parts = std.text.split(key, ".")
+    let field = key.clone()
+    if parts.len() == 2 {
+        let id = parts[0].clone()
+        let k = parts[1].clone()
+        if id == "env" {
+            if !allowed(k) { fail Problem { message: "reserved or invalid environment key" } }
+        } else {
+            let tool = tool_id(id)?
+            if !p.tools.contains(tool) || !settings(tool).contains(k) { fail Problem { message: "unknown or disabled setting: $key" } }
+            field = "$tool.$k"
+        }
+    } else if key != "description" && !(p.environment.is_empty() && key == "default_environment")
+        && !(!p.environment.is_empty() && (key == "explicit_only" || key == "color")) {
+        fail Problem { message: "expected tool.setting or environment setting" }
+    }
+    if args[0] == "unset" { erase(mut raw, "$path.$field")?; return }
+    let value = if args[3] == "--prompt" {
+        if parts.len() != 2 || parts[1] != "account" || parts[0] == "env" { fail Problem { message: "--prompt requires TOOL.account" } }
+        prompt("Expected ${parts[0]} account for ${p.name}: ")?
+    } else { args[3].clone() }
+    if key == "explicit_only" {
+        if value != "true" && value != "false" { fail Problem { message: "expected true or false" } }
+        put(mut raw, "$path.$field", value)?
+    } else { put(mut raw, "$path.$field", toml.format_toml_string(value))? }
+}
+
+priv fn edit_tools(mut raw: str, path: str, item: toml.Value, p: Target, parent: Target, args: Vec<str>) fails { Problem } {
+    let action = args[0].clone()
+    let child = !p.environment.is_empty()
+    let local = tool_list(item, "tools")?
+    let disabled = tool_list(item, "disabled")?
+    for id in tool_ids(args[2..].to_vec())? {
+        if action == "add" {
+            if p.tools.contains(id) { fail Problem { message: "already enabled" } }
+            disabled = without(disabled, id)
+            if !child || !parent.tools.contains(id) { local.push(id.clone()) }
+            continue
+        }
+        if !p.tools.contains(id) { fail Problem { message: "$id is not enabled for ${p.name}" } }
+        let opts = table(item, id)?
+        if action == "remove" {
+            if child {
+                disabled.push(id.clone())
+                if local.contains(id) { put(mut raw, "$path.$id.isolated", "true")? }
+            }
+            local = without(local, id)
+        } else if !child { fail Problem { message: "expected profile:environment" } }
+        else if action == "isolate" { put(mut raw, "$path.$id.isolated", "true")? }
+        else {
+            if !parent.tools.contains(id) { fail Problem { message: "$id is not enabled on ${p.parent}" } }
+            local = without(local, id)
+            for k in keys(opts)? {
+                if k == "isolated" || (k.starts_with("share_") && opts.get_bool(k) == .Some(false)) {
+                    erase(mut raw, "$path.$id.$k")?
+                }
+            }
+        }
+    }
+    put(mut raw, "$path.tools", std.json.encode(local))?
+    if child { put(mut raw, "$path.disabled", std.json.encode(disabled))? }
+}
+
+priv fn copy_table(mut raw: str, path: str, item: toml.Value) fails { Problem } {
+    let fields = keys(item)?
+    if fields.is_empty() { put(mut raw, path, "{}")? }
+    for key in fields {
+        let .Some(v) = item.get(key) else { fail invalid() }
+        let dest = "$path.$key"
+        match v {
+            .Table(_) => copy_table(mut raw, dest, v)?,
+            .Str(s) => put(mut raw, dest, toml.format_toml_string(s))?,
+            .Bool(_) | .Array(_) => put(mut raw, dest, toml.encode_json(v, false))?,
+            _ => fail invalid(),
+        }
+    }
+}
+
+priv fn reference(mut raw: str, path: str, value: str, change: (str, str)) fails { Problem } {
+    let (old, replacement) = change
+    if value != old && !value.starts_with("$old:") { return }
+    if replacement.is_empty() { erase(mut raw, path)? }
+    else { put(mut raw, path, toml.format_toml_string("$replacement${value[old.len()..]}"))? }
+}
+
+priv fn relocate(mut raw: str, c: Config, p: Target, path: str, item: toml.Value, new: str) fails { Problem } {
+    let child = !p.environment.is_empty()
+    let name = p.name.clone()
+    let replacement = ""
+    if !new.is_empty() {
+        if !valid_name(new) { fail Problem { message: "invalid profile name" } }
+        replacement = if child { "${p.parent}:$new" } else { new.clone() }
+        if c.names.contains(replacement) { fail Problem { message: "profile already exists: $replacement" } }
+        let dest = if child { "profiles.${p.parent}.environments.$new" } else { "profiles.$new" }
+        let storage = string_field(item, "storage_id", if child { p.environment.clone() } else { name.clone() })?
+        copy_table(mut raw, dest, item)?
+        if storage != new { put(mut raw, "$dest.storage_id", toml.format_toml_string(storage))? }
+        else if item.get("storage_id").is_some() { erase(mut raw, "$dest.storage_id")? }
+    } else if !keys(table(item, "environments")?)?.is_empty() {
+        fail Problem { message: "delete environments before deleting their profile" }
+    }
+    erase(mut raw, path)?
+    if child && target(c, p.parent)?.default_env == p.environment {
+        reference(mut raw, "profiles.${p.parent}.default_environment", p.environment, (p.environment.clone(), new.clone()))?
+    }
+    reference(mut raw, "default", c.fallback, (name.clone(), replacement.clone()))?
+    for key in keys(c.bindings)? {
+        reference(mut raw, "bindings.${toml.format_toml_string(key)}", string_field(c.bindings, key, "")?, (name.clone(), replacement.clone()))?
+    }
+}
+
+// Inline tables are sealed in TOML. Expand the old root assignment
+// before extending it, leaving unrelated sections and comments intact.
+priv fn expand_inline(mut raw: str) fails { Problem } {
+    let bytes = std.bytes.Bytes.with_capacity(raw.len())
+    bytes.push_str(raw)
+    let doc = toml.parse_cst_bytes_with(bytes.into_vec(), .V1_1) catch { _ => fail invalid() }
+    for item in doc.sections[0].items {
+        if item is .Entry(entry) && entry.keys.len() == 1 && entry.keys[0].name == "profiles" {
+            let profiles = table(parse_doc(raw)?, "profiles")?
+            erase(mut raw, "profiles")?
+            for name in keys(profiles)? {
+                copy_table(mut raw, "profiles.$name", table(profiles, name)?)?
+            }
+            return
+        }
+    }
+}
+
+priv fn edit_profile(mut raw: str, paths: Paths, c: Config, input: Vec<str>, mut purge: Vec<str>) -> (str, str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Tty, std.sys.Stdio } fails { Problem } {
+    expand_inline(mut raw)?
+    let env_cmd = input[0] == "environment"
+    let args = if env_cmd { input[1..].to_vec() } else { input.clone() }
+    if args.len() < 2 { fail Problem { message: "missing target" } }
+    let action = args[0].clone()
+    if env_cmd && action != "create" && action != "rename" && action != "delete" {
+        fail Problem { message: "expected environment create, list, rename or delete" }
+    }
+    if !env_cmd && (action == "delete" || action == "rename" || action == "create") && args[1].starts_with(":") {
+        fail Problem { message: "use a fully qualified name" }
+    }
+    let qualified = qualify(c, paths, args[1])?
+    if qualified.ends_with(":") && action != "set" && action != "unset" {
+        fail Problem { message: "use the parent profile name to edit it" }
+    }
+    let name = base(qualified).clone()
+    let parts = std.text.split(name, ":")
+    let child = parts.len() == 2
+    if parts.len() > 2 || !valid_name(parts[0]) || (child && !valid_name(parts[1])) || (env_cmd && !child) {
+        fail Problem { message: "invalid profile name" }
+    }
+    let path = if child { "profiles.${parts[0]}.environments.${parts[1]}" } else { "profiles.$name" }
+    if action == "create" {
+        if env_cmd != child || c.names.contains(name) { fail Problem { message: "profile already exists or invalid target" } }
+        if child { let _ = target(c, parts[0])? }
+        create_target(mut raw, path, args, child)?
+        return ("Created $name", name.clone())
+    }
+    let p = target(c, name)?
+    let parent = target(c, p.parent)?
+    let profile = table(table(parse_doc(raw)?, "profiles")?, p.parent)?
+    let item = if child { table(table(profile, "environments")?, p.environment)? } else { profile.clone() }
+    match action {
+        "rename" if args.len() == 3 && !args[2].is_empty() => {
+            relocate(mut raw, c, p, path, item, args[2])?
+            ("Renamed $name → ${args[2]}", "")
+        },
+        "delete" if args.len() == 2 || (args.len() == 3 && args[2] == "--purge") => {
+            if args.len() == 3 {
+                purge = purge_candidates(paths, p)?
+            }
+            relocate(mut raw, c, p, path, item, "")?
+            ("Deleted $name", "")
+        },
+        "set" | "unset" if (action == "set" && args.len() == 4) || (action == "unset" && args.len() == 3) => {
+            set_field(mut raw, path, p, args)?
+            let prepare = if args[2] == "gcloud.configuration" || args[2] == "claude.config_dir" { name.clone() } else { "" }
+            ("Updated $name · ${args[2]}", prepare)
+        },
+        "add" | "remove" | "isolate" | "inherit" if args.len() >= 3 => {
+            if (action == "add" || action == "remove") && args.len() != 3 { fail invalid() }
+            edit_tools(mut raw, path, item, p, parent, args)?
+            let ids = std.text.join(tool_ids(args[2..].to_vec())?, ", ")
+            if action == "add" { return ("Added $ids to $name", name.clone()) }
+            if action == "remove" { return ("Removed $ids from $name", "") }
+            ("Updated $name · $ids", name.clone())
+        },
+        _ => fail Problem { message: "unsupported arguments" },
+    }
+}

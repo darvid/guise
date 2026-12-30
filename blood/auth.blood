@@ -1,0 +1,201 @@
+namespace guise
+
+priv fn executable(id: str) -> str {
+    if id == "github" { return "gh" }
+    id.clone()
+}
+
+priv fn login(paths: Paths, root: toml.Value, c: Config, args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Problem, std.sys.IoError } {
+    let adc = args.contains("--adc")
+    let words = without(args, "--adc")
+    if words.len() < 2 || words.len() > 3 { fail Problem { message: "usage: guise login [target] <tool>" } }
+    let id = tool_id(words[words.len() - 1])?
+    let s = if words.len() == 3 { select(c, qualify(c, paths, words[1])?, "explicit")? } else { current(c, paths)? }
+    let .Some(name) = s.profile else { fail Problem { message: "no active profile" } }
+    let p = target(c, name)?
+    if !p.tools.contains(id) { fail disabled(id, name) }
+    if adc && id != "gcloud" { fail Problem { message: "--adc requires gcloud" } }
+    let options = effective(p, id)
+    let tail: Vec<str> = match id {
+        "claude" => ["auth", "login"],
+        "gcloud" => if adc { ["auth", "application-default", "login"] } else { ["auth", "login"] },
+        "codex" | "vercel" => ["login"],
+        "github" => ["auth", "login", "--hostname", string_field(options, "host", "github.com")?, "--web", "--skip-ssh-key"],
+        "aws" => {
+            let file = "${directory(paths, p, id)?}/config"
+            let profile = string_field(options, "profile", "default")?
+            if metadata(file)?.is_some() { ["sso", "login", "--profile", profile] }
+            else { ["configure", "sso", "--profile", profile] }
+        },
+        "pi" => if options.get_str("provider") is .Some(provider) { ["auth", "login", provider] } else { [] },
+        "gemini" => [],
+        "git" => fail Problem { message: "Git has no login command; use guise login github for GitHub" },
+        _ => fail Problem { message: "kubectl has no generic login; use your cluster provider" },
+    }
+    let changes: Vec<str> = []
+    provision(paths, p, mut changes)?
+    let command: Vec<str> = ["exec", name.clone(), "--", executable(id)]
+    for arg in tail { command.push(arg.clone()) }
+    execute(paths, root, c, command, .None)?
+}
+
+priv struct Probe {
+    paths: Paths,
+    root: toml.Value,
+    p: Target,
+    name: str,
+    env: Plan,
+}
+
+priv fn probe(q: Probe, id: str, project: bool) -> std.sys.Output
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    if std.sys.Env.var("GUISE_AUTH_PROBE").is_some() { fail invalid() }
+    let dir = directory(q.paths, q.p, id)?
+    if metadata(dir)?.is_none() { fail invalid() }
+    let options = effective(q.p, id)
+    let values = q.env.values.clone()
+    values.insert("GUISE_SESSION_OVERRIDE", q.name.clone())
+    values.insert("GUISE_ACTIVE_TARGET", q.name.clone())
+    values.insert("GUISE_ACTIVE_PROFILE", q.p.parent.clone())
+    if !q.p.environment.is_empty() { values.insert("GUISE_ACTIVE_ENVIRONMENT", q.p.environment.clone()) }
+    values.insert("GUISE_AUTH_PROBE", "1")
+    values.insert("CLOUDSDK_CORE_DISABLE_PROMPTS", "1")
+    let managed = union(q.env.values.keys_view().to_vec(), q.env.unset)
+    values.insert("GUISE_MANAGED_ENV", std.text.join(managed, ":"))
+    let args: Vec<str> = match id {
+        "gcloud" => {
+            values.insert("CLOUDSDK_CORE_DISABLE_USAGE_REPORTING", "true")
+            values.insert("CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK", "true")
+            if project { ["config", "get-value", "project", "--quiet"] }
+            else { ["auth", "list", "--filter=status:ACTIVE", "--format=json(status,account)", "--quiet"] }
+        },
+        "claude" => {
+            values.insert("DISABLE_AUTOUPDATER", "1")
+            values.insert("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+            ["auth", "status", "--json"]
+        },
+        "codex" => ["login", "status"],
+        "github" => {
+            values.insert("GH_PROMPT_DISABLED", "1")
+            values.insert("GH_NO_UPDATE_NOTIFIER", "1")
+            ["api", "--hostname", string_field(options, "host", "github.com")?, "user", "--jq", ".login"]
+        },
+        "aws" => {
+            values.insert("HOME", "$dir/cli-home")
+            values.insert("AWS_CLI_AUTO_PROMPT", "off")
+            ["sts", "get-caller-identity", "--query", "Account", "--output", "text", "--no-cli-pager"]
+        },
+        "pi" => {
+            let .Some(provider) = options.get_str("provider") else { fail invalid() }
+            values.insert("PI_OFFLINE", "1")
+            ["auth", "check", "--provider", provider, "--json", "--no-refresh"]
+        },
+        "vercel" => {
+            values.insert("CI", "1")
+            values.insert("VERCEL_TELEMETRY_DISABLED", "1")
+            values.insert("NO_COLOR", "1")
+            ["--global-config", dir.clone(), "whoami"]
+        },
+        "kubectl" => {
+            if metadata("$dir/config")?.is_none() { fail invalid() }
+            let flags: Vec<str> = []
+            inject(mut flags, mut values, id, q.p, dir, [])?
+            let suffix: Vec<str> = ["auth", "whoami", "-o", "jsonpath={.status.userInfo.username}", "--request-timeout=4s"]
+            for arg in suffix { flags.push(arg.clone()) }
+            flags
+        },
+        _ => fail invalid(),
+    }
+    let env: Vec<str> = []
+    let old = std.text.split(std.sys.Env.var("GUISE_MANAGED_ENV") ?? "", ":")
+    for entry in std.sys.Env.snapshot().entries_bytes() {
+        let k = entry.key.to_str() catch { _ => fail invalid() }
+        if k == "GUISE_SESSION_DISABLED" || k == "GUISE_ACTIVE_ENVIRONMENT" || values.contains(k)
+            || q.env.unset.contains(k) || (old.contains(k) && (allowed(k) || reserved(k))) { continue }
+        let v = entry.value.to_str() catch { _ => fail invalid() }
+        env.push("$k=$v")
+    }
+    for k in values.keys_view() { env.push("$k=${values.lookup(k) ?? ""}") }
+    let cmd = std.sys.command(resolve(q.paths, q.root, executable(id))?)
+    cmd.args = args
+    cmd.env = .Some(env)
+    cmd.timeout_ns = 5000000000
+    std.sys.Process.run_status(cmd) catch { _ => fail invalid() }
+}
+
+priv fn json_string(v: std.json.Value, key: str) -> str {
+    let field = v.get(key) catch { NotFound { .. } => return "" }
+    field.as_str() ?? ""
+}
+
+priv fn valid_identity(id: str, s: str) -> bool {
+    if s.is_empty() || (id == "aws" && s.len() != 12) { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 { return false }
+        if std.text.is_ascii_digit(b) { continue }
+        if id == "aws" { return false }
+        if std.text.is_ascii_lower(b) || std.text.is_ascii_upper(b) || b == 45 { continue }
+        if id == "vercel" && (b == 46 || b == 95) { continue }
+        if id == "project" && (b == 46 || b == 58) { continue }
+        if id == "github" || id == "vercel" || id == "project" { return false }
+    }
+    true
+}
+
+priv fn observe(q: Probe, id: str, remote: bool) -> (str, str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    if id == "git" || id == "gemini" { return ("unsupported", "") }
+    if !remote && id != "claude" && id != "codex" && id != "gcloud" {
+        if metadata(directory(q.paths, q.p, id)?)?.is_none() || std.sys.Env.var("GUISE_AUTH_PROBE").is_some() { fail invalid() }
+        let _ = resolve(q.paths, q.root, executable(id))?
+        return ("unsupported", "")
+    }
+    let output = probe(q, id, false)?
+    let .Code(code) = output.status else { fail invalid() }
+    if output.timed_out { fail invalid() }
+    let text = std.text.trim(output.stdout)
+    if id == "codex" {
+        for line in std.text.split("${output.stderr}\n$text", "\n") {
+            if code == 0 && std.text.trim(line).starts_with("Logged in ") { return ("authenticated", "") }
+            if code == 1 && std.text.trim(line) == "Not logged in" { return ("unauthenticated", "") }
+        }
+        fail invalid()
+    }
+    if id == "claude" || id == "gcloud" || id == "pi" {
+        let doc = std.json.Value.parse(text) catch { _ => fail invalid() }
+        if id == "claude" {
+            let logged = doc.get("loggedIn") catch { _ => fail invalid() }
+            if code <= 1 && logged.as_bool() == .Some(false) { return ("unauthenticated", "") }
+            if code != 0 || logged.as_bool() != .Some(true) { fail invalid() }
+            let email = std.text.trim(json_string(doc, "email"))
+            if valid_identity(id, email) && email.contains("@") && !email.contains(" ") { return ("authenticated", email) }
+            return ("authenticated", "")
+        }
+        if id == "pi" {
+            let state = json_string(doc, "status")
+            if code == 0 && state == "ready" { return ("authenticated", "") }
+            if code == 1 && state == "not_ready" && json_string(doc, "reason") == "credentials_not_configured" {
+                return ("unauthenticated", "")
+            }
+            fail invalid()
+        }
+        if code != 0 || !(doc is .List(_)) { fail invalid() }
+        if doc.len() == 0 { return ("unauthenticated", "") }
+        let active = false
+        let account = ""
+        for i in 0..doc.len() {
+            let row = doc.at(i) catch { _ => fail invalid() }
+            if json_string(row, "status") == "ACTIVE" {
+                if active { fail invalid() }
+                active = true
+                account = json_string(row, "account")
+            }
+        }
+        if !active { fail invalid() }
+        return ("authenticated", if valid_identity(id, account) { account.clone() } else { "" })
+    }
+    if code != 0 || !valid_identity(id, text) || (id == "kubectl" && text == "system:anonymous") { fail invalid() }
+    ("authenticated", text)
+}

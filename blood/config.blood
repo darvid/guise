@@ -1,0 +1,288 @@
+namespace guise
+
+priv struct Paths {
+    home: str,
+    config: str,
+    state: str,
+    data: str,
+}
+
+priv fn clean_root(path: str) -> str {
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == 47 { end -= 1 }
+    path[0..end].clone()
+}
+
+priv fn xdg(key: str, fallback: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var(key) is .Some(dir) {
+        if dir.starts_with("/") { return clean_root(dir) }
+    }
+    fallback.clone()
+}
+
+priv fn paths() -> Paths needs { std.sys.Env } fails { Problem } {
+    let home = clean_root(std.sys.Env.var("HOME") ?? "")
+    if !home.starts_with("/") { fail Problem { message: "HOME must be absolute" } }
+    Paths {
+        home: home.clone(),
+        config: xdg("XDG_CONFIG_HOME", "$home/.config"),
+        state: xdg("XDG_STATE_HOME", "$home/.local/state"),
+        data: xdg("XDG_DATA_HOME", "$home/.local/share"),
+    }
+}
+
+priv fn expand(home: str, path: str) -> str fails { Problem } {
+    if path == "~" { return home.clone() }
+    if path.starts_with("~/") { return std.path.join(home, path[2..].clone()) }
+    if !path.starts_with("/") { fail Problem { message: "expected an absolute or ~/ path" } }
+    path.clone()
+}
+
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) { continue }
+        if i == 0 || (b != 95 && b != 45) { return false }
+    }
+    true
+}
+
+priv fn invalid() -> Problem {
+    Problem { message: "invalid configuration schema; check settings and profile fields" }
+}
+
+priv fn table(value: toml.Value, key: str) -> toml.Value fails { Problem } {
+    let .Some(child) = value.get(key) else { return .Table([]) }
+    if child is .Table(_) { return child }
+    fail invalid()
+}
+
+priv fn keys(value: toml.Value) -> Vec<str> fails { Problem } {
+    let .Table(entries) = value else { fail invalid() }
+    let result: Vec<str> = []
+    for entry in entries { result.push(entry.key.clone()) }
+    result.sort()
+    result
+}
+
+priv fn string_field(value: toml.Value, key: str, fallback: str) -> str fails { Problem } {
+    let .Some(child) = value.get(key) else { return fallback.clone() }
+    let .Str(s) = child else { fail invalid() }
+    s
+}
+
+priv fn flag(value: toml.Value, key: str) -> bool fails { Problem } {
+    let .Some(child) = value.get(key) else { return false }
+    let .Bool(b) = child else { fail invalid() }
+    b
+}
+
+priv fn known_tool(id: str) -> bool {
+    match id {
+        "claude" | "codex" | "gcloud" | "git" | "github" | "vercel" |
+        "kubectl" | "aws" | "pi" | "gemini" => true,
+        _ => false,
+    }
+}
+
+priv fn tool_list(value: toml.Value, key: str) -> Vec<str> fails { Problem } {
+    let .Some(child) = value.get(key) else { return [] }
+    let .Array(items) = child else { fail invalid() }
+    let result: Vec<str> = []
+    for item in items {
+        let .Str(id) = item else { fail invalid() }
+        if !known_tool(id) || result.contains(id) { fail invalid() }
+        result.push(id.clone())
+    }
+    result
+}
+
+priv struct Target {
+    name: str,
+    parent: str,
+    environment: str,
+    default_env: str,
+    description: str,
+    explicit: bool,
+    color: str,
+    tools: Vec<str>,
+    storage: str,
+    parent_storage: str,
+    isolated: Vec<str>,
+    options: Map<str, toml.Value>,
+    variables: Map<str, str>,
+}
+
+priv struct Config {
+    targets: Map<str, Target>,
+    names: Vec<str>,
+    bindings: toml.Value,
+    fallback: str,
+}
+
+priv fn base(name: str) -> str {
+    if name.ends_with(":") && std.text.split(name, ":").len() == 2 { return name[0..name.len() - 1] }
+    name.clone()
+}
+
+priv fn target(c: Config, name: str) -> Target fails { Problem } {
+    c.targets.get(base(name)) catch { _ => fail Problem { message: "unknown profile: $name" } }
+}
+
+priv fn storage_ids(entries: toml.Value) -> Map<str, str> fails { Problem } {
+    let ids: Map<str, str> = Map.new()
+    let used: Vec<str> = []
+    for name in keys(entries)? {
+        let item = table(entries, name)?
+        let id = string_field(item, "storage_id", name)?
+        if !valid_name(name) || !valid_name(id) || used.contains(id) { fail invalid() }
+        if name != id && entries.get(id).is_some() { fail invalid() }
+        ids.insert(name.clone(), id.clone())
+        used.push(id.clone())
+    }
+    ids
+}
+
+priv fn merge_variables(mut vars: Map<str, str>, item: toml.Value) fails { Problem } {
+    let env = table(item, "env")?
+    for key in keys(env)? {
+        let value = string_field(env, key, "")?
+        if !allowed(key) || value.contains("\0") { fail invalid() }
+        vars.insert(key.clone(), value.clone())
+    }
+}
+
+priv fn profile(name: str, storage: str, item: toml.Value) -> Target fails { Problem } {
+    let options: Map<str, toml.Value> = Map.new()
+    let variables: Map<str, str> = Map.new()
+    merge_variables(mut variables, item)?
+    for key in keys(item)? {
+        match key {
+            "tools" | "env" | "environments" | "description" | "storage_id" | "default_environment" => (),
+            _ => {
+                if !known_tool(key) { fail invalid() }
+                options.insert(key.clone(), table(item, key)?)
+            },
+        }
+    }
+    Target {
+        name: name.clone(), parent: name.clone(), environment: "",
+        default_env: string_field(item, "default_environment", "")?,
+        description: string_field(item, "description", "")?,
+        explicit: false, color: "", tools: tool_list(item, "tools")?,
+        storage: storage.clone(), parent_storage: storage.clone(),
+        isolated: [], options, variables,
+    }
+}
+
+priv fn overlay(parent: Target, key: str, id: str, item: toml.Value) -> Target fails { Problem } {
+    if item.get("color").is_some() {
+        match string_field(item, "color", "")? {
+            "red" | "yellow" | "green" | "blue" | "cyan" | "magenta" => (),
+            _ => fail invalid(),
+        }
+    }
+    let local = tool_list(item, "tools")?
+    let disabled = tool_list(item, "disabled")?
+    let tools: Vec<str> = []
+    for tool in parent.tools {
+        if !disabled.contains(tool) { tools.push(tool.clone()) }
+    }
+    for tool in local {
+        if disabled.contains(tool) { fail invalid() }
+        if !tools.contains(tool) { tools.push(tool.clone()) }
+    }
+    for field in keys(item)? {
+        match field {
+            "tools" | "disabled" | "env" | "description" | "storage_id" | "color" | "explicit_only" => (),
+            _ => {
+                if !known_tool(field) { fail invalid() }
+                let options = table(item, field)?
+                if !tools.contains(field) && !disabled.contains(field) {
+                    if flag(options, "isolated")? { tools.push(field.clone()) }
+                    else if !keys(options)?.is_empty() { fail invalid() }
+                }
+            },
+        }
+    }
+    let isolated: Vec<str> = []
+    let options: Map<str, toml.Value> = Map.new()
+    for tool in union(tools, disabled) {
+        let changes = table(item, tool)?
+        let separate = flag(changes, "isolated")?
+        if local.contains(tool) && changes.get("isolated").is_some() && !separate { fail invalid() }
+        let independent = local.contains(tool) || separate || !parent.tools.contains(tool)
+        if independent { isolated.push(tool.clone()) }
+        let original: toml.Value = if independent { .Table([]) } else { parent.options.lookup(tool) ?? .Table([]) }
+        let .Table(entries) = original else { fail invalid() }
+        let merged: Vec<toml.Entry> = []
+        for entry in entries {
+            if changes.get(entry.key).is_none() { merged.push(entry.clone()) }
+        }
+        let .Table(fields) = changes else { fail invalid() }
+        for field in fields {
+            if field.key == "isolated" { continue }
+            if field.key == "config_dir" || (!independent && field.key.starts_with("share_")) { fail invalid() }
+            merged.push(field.clone())
+        }
+        if !merged.is_empty() { options.insert(tool.clone(), .Table(merged)) }
+    }
+    let variables = parent.variables.clone()
+    merge_variables(mut variables, item)?
+    Target {
+        name: "${parent.name}:$key", parent: parent.name.clone(), environment: key.clone(),
+        default_env: "", description: string_field(item, "description", "")?,
+        explicit: flag(item, "explicit_only")?, color: string_field(item, "color", "")?, tools, storage: "${parent.storage}.$id",
+        parent_storage: parent.storage.clone(), isolated, options, variables,
+    }
+}
+
+priv fn config(root: toml.Value) -> Config fails { Problem } {
+    if root.get_int("schema_version") != .Some(1) { fail invalid() }
+    for key in keys(root)? {
+        match key {
+            "schema_version" | "profiles" | "bindings" | "settings" | "default" => (),
+            _ => fail invalid(),
+        }
+    }
+    let options = table(root, "settings")?
+    for key in keys(options)? {
+        match key {
+            "resolver" => {
+                let mode = string_field(options, key, "")?
+                if mode != "auto" && mode != "mise" && mode != "path" { fail invalid() }
+            },
+            "statusline" => { let _ = flag(options, key)? },
+            "unconfigured" => {
+                let policy = string_field(options, key, "")?
+                if policy != "deny" && policy != "passthrough" { fail invalid() }
+            },
+            _ => fail invalid(),
+        }
+    }
+    let profiles = table(root, "profiles")?
+    let owners = storage_ids(profiles)?
+    let targets: Map<str, Target> = Map.new()
+    for name in keys(profiles)? {
+        let item = table(profiles, name)?
+        let parent = profile(name, owners.lookup(name) ?? name.clone(), item)?
+        let environments = table(item, "environments")?
+        let ids = storage_ids(environments)?
+        if item.get("default_environment").is_some() && !ids.contains(parent.default_env) { fail invalid() }
+        for key in keys(environments)? {
+            let child = overlay(parent, key, ids.lookup(key) ?? key.clone(), table(environments, key)?)?
+            if child.explicit && parent.default_env == key { fail invalid() }
+            targets.insert(child.name.clone(), child)
+        }
+        targets.insert(name.clone(), parent)
+    }
+    let names = targets.keys_view().to_vec()
+    names.sort()
+    let c = Config { targets, names, bindings: table(root, "bindings")?, fallback: string_field(root, "default", "")? }
+    if root.get("default").is_some() && target(c, c.fallback)?.explicit { fail invalid() }
+    for dir in keys(c.bindings)? {
+        if target(c, string_field(c.bindings, dir, "")?)?.explicit { fail invalid() }
+    }
+    c
+}

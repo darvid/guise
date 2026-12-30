@@ -1,0 +1,7 @@
+Package {
+    name: "guise"
+    version: "0.8.0"
+    ffi: Ffi { symbols: ["execve"] }
+    entry: "guise.main"
+    deps: [Dep { name: "toml", source: .Blood }]
+}

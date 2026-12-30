@@ -1,0 +1,199 @@
+namespace guise
+
+priv struct Problem {
+    message: str,
+}
+
+priv fn read_config(path: str) -> toml.Value needs { std.sys.Fs } fails { Problem } {
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => "schema_version = 1",
+        _ => fail Problem { message: "cannot read configuration" },
+    }
+    toml.parse(raw) catch { _ => fail Problem { message: "invalid TOML" } }
+}
+
+priv fn synopsis(command: str) -> str fails { Problem } {
+    match command {
+        "activate" | "completions" => "<bash|fish|zsh>",
+        "create" => "<profile> [--tools TOOL,...] [--description TEXT]",
+        "environment" => "create TARGET [--tools TOOL,...] [--explicit-only] [--description TEXT]\n       guise environment list [PROFILE]\n       guise environment rename TARGET NEW\n       guise environment delete TARGET [--purge]",
+        "use" => "TARGET",
+        "show" => "TARGET [--json]",
+        "add" | "remove" => "TARGET TOOL",
+        "delete" => "TARGET [--purge]",
+        "rename" => "TARGET NEW",
+        "set" => "TARGET KEY VALUE | TARGET TOOL.account --prompt",
+        "unset" => "TARGET KEY",
+        "isolate" | "inherit" => "TARGET TOOL,...",
+        "share" => "[TARGET TOOL RESOURCE]",
+        "unshare" => "TARGET TOOL RESOURCE",
+        "login" => "[TARGET] TOOL [--adc]",
+        "verify" => "TARGET [TOOL] [--account VALUE] [--project VALUE] [--redacted | --show-identity] [--json]",
+        "status" => "[TARGET] [--verify] [--show-identity] [--json]",
+        "current" | "doctor" | "list" => "[--json]",
+        "diff" => "[TARGET] TARGET [--json]",
+        "opencode" => "[--install | --uninstall]",
+        "exec" => "TARGET -- COMMAND [ARGS...]",
+        "which" => "TOOL",
+        "bind" => "TARGET [PATH]",
+        "unbind" => "[PATH]",
+        "trust" | "untrust" | "bindings" | "switch" | "off" | "auto" | "init" |
+        "explain" | "shims" | "reshim" | "env" => "",
+        _ => fail Problem { message: "unknown command: $command" },
+    }
+}
+
+priv fn usage() -> str {
+    """
+    Switch developer identities
+
+    Usage: guise <command>
+
+      use <profile>     Switch this shell
+      switch            Pick a profile
+      auto              Follow the current directory
+      off               Restore the original environment
+      status            Show the active identity
+      exec <name> -- …  Run once as a profile
+
+      Setup       init, activate, completions, login, opencode
+      Profiles    create, list, show, rename, add, remove, delete, share, unshare
+      Targets     environment, set, unset, isolate, inherit, diff
+      Projects    bind, unbind, bindings, trust, untrust
+      Inspect     current, verify, explain, env, doctor, which, shims, reshim
+
+    Run guise <command> --help for details.
+
+    """
+}
+
+priv fn dispatch(args: Vec<str>, json: bool, mut exit: u8) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, std.sys.Tty } fails { Problem, std.sys.IoError } {
+    let shim = shim_name()
+    let command = if shim.is_some() { "exec" } else { args.get_cloned(0) ?? "--help" }
+    if shim.is_none() && args.len() >= 2 && (command == "help" || args[1] == "--help" || args[1] == "-h") {
+        let name = if command == "help" { args[1].clone() } else { command.clone() }
+        return "Usage: guise $name ${synopsis(name)?}\n"
+    }
+    if command == "--help" || command == "-h" || command == "help" { return usage() }
+    if command == "--version" || command == "-V" { return "guise 0.8.0 (Blood preview)\n" }
+    let dirs = paths()?
+    if command == "__complete" && args.len() >= 2 { return complete(dirs, args[2..].to_vec()) ?? "" }
+    if command == "completions" && args.len() == 2 && !json { return completions(args[1])? }
+    if command == "activate" && args.len() == 2 && !json {
+        check_shell(args[1])?
+        if std.sys.Stdio.is_tty(1) {
+            if args[1] == "fish" { return "Run: guise activate fish | source\n" }
+            return "Run: eval \"$$(guise activate ${args[1]})\"\n"
+        }
+        let definitions = completions(args[1])?
+        return "$definitions${activate(dirs, args[1])?}"
+    }
+    if shim.is_none() && !json && mutating(args) { return mutate(dirs, args)? }
+    let root = read_config("${dirs.config}/guise/config.toml")?
+    let c = config(root)?
+    validate(dirs, c)?
+    match command {
+        "use" | "switch" | "auto" | "off" => fail Problem { message: "activate Guise in your shell first: guise activate <shell>" },
+        "opencode" if args.len() == 1 => opencode(dirs, root, c)?,
+        "share" if args.len() == 1 && !json => sharing_overview(dirs, c)?,
+        "doctor" if args.len() == 1 => doctor(dirs, root, c, json)?,
+        "explain" if args.len() == 1 && !json => explain(dirs, c)?,
+        "shims" if args.len() == 1 && !json => {
+            let out = ""
+            for bin in binaries(c)? {
+                let link = std.sys.Fs.read_link("${dirs.data}/guise/shims/$bin") ?? "missing"
+                std.text.push_pad_end(mut out, bin, 8, std.text.Char(' '))
+                out.push(" → $link\n")
+            }
+            out
+        },
+        "login" if !json => { login(dirs, root, c, args)?; "" },
+        "status" | "verify" => inspect(dirs, root, c, args, json, mut exit)?,
+        "__hook" if args.len() >= 3 && !json => hook(dirs, c, args, flag(table(root, "settings")?, "statusline")?)?,
+        "current" if args.len() == 1 => {
+            let selection = current(c, dirs)?
+            if json { return "${std.json.encode(selection)}\n" }
+            let active = selection.profile ?? "none"
+            "$active\n"
+        },
+        "list" if args.len() == 1 => {
+            if json { return "${std.json.encode(c.names)}\n" }
+            let active = current(c, dirs) ?? Selection { profile: .None, source: "none" }
+            listing(c, active.profile ?? "")?
+        },
+        "show" if args.len() == 2 => {
+            let name = qualify(c, dirs, args[1])?
+            show(dirs, name, target(c, name)?, json)?
+        },
+        "exec" => {
+            execute(dirs, root, c, args, shim)?
+            ""
+        },
+        "which" if args.len() == 2 && !json => {
+            let bin = if args[1] == "github" { "gh" } else { args[1].clone() }
+            let path = resolve(dirs, root, bin)?
+            "$path\n"
+        },
+        "env" if args.len() == 1 && !json => {
+            let .Some(name) = current(c, dirs)?.profile else { return "" }
+            redacted(plan(dirs, target(c, name)?)?)
+        },
+        "diff" if args.len() == 2 || args.len() == 3 => {
+            let left = if args.len() == 3 { qualify(c, dirs, args[1])? } else {
+                let .Some(name) = current(c, dirs)?.profile else { fail Problem { message: "no active profile" } }
+                name
+            }
+            diff(c, left, qualify(c, dirs, args[args.len() - 1])?, json)?
+        },
+        "bindings" if args.len() == 1 && !json => {
+            let result = ""
+            for path in keys(c.bindings)? {
+                let name = string_field(c.bindings, path, "")?
+                result.push("${short_path(dirs, path)} → $name\n")
+            }
+            result
+        },
+        "environment" if args.len() >= 2 && args.len() <= 3 && args[1] == "list" && !json => {
+            let result = ""
+            if args.len() == 3 {
+                if !valid_name(args[2]) { fail invalid() }
+                let _ = target(c, args[2])?
+            }
+            for name in c.names {
+                let p = target(c, name)?
+                if !p.environment.is_empty() && (args.len() == 2 || args[2] == p.parent) {
+                    result.push("$name${label(c, p)?}\n")
+                }
+            }
+            result
+        },
+        _ => fail Problem { message: "unsupported command or arguments; see --help" },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let raw = std.os.args()
+        let json = shim_name().is_none() && raw.get_cloned(0) != .Some("__complete") && raw.get_cloned(0) != .Some("exec") && raw.contains("--json")
+        let args: Vec<str> = []
+        for arg in raw {
+            if !json || arg != "--json" { args.push(arg.clone()) }
+        }
+        try {
+            let exit: u8 = 0
+            let output = dispatch(args, json, mut exit)?
+            std.sys.Stdio.write_out(output)?
+            exit
+        } catch {
+            Problem { message } => {
+                if json {
+                    std.sys.Stdio.write_out("{\"schema_version\":1,\"ok\":false,\"error\":{\"code\":\"invalid_request\"}}\n") ?? ()
+                } else {
+                    std.sys.Stdio.eprintln("Error: $message")
+                }
+                1
+            },
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Error: filesystem operation failed: $kind"); 1 },
+        }
+    }
+}

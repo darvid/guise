@@ -1,0 +1,10 @@
+namespace guise
+
+test "TOML profile edits" {
+    let raw = toml.set_value("schema_version = 1\n", "profiles.work.tools", "[\"git\"]")?
+    let next = toml.set_value(raw, "profiles.work.environments.dev.tools", "[]")?
+    let edited = toml.set_value(next, "bindings.\"/a.b\"", "\"work\"")?
+    assert config(toml.parse(edited)?)?.names.contains("work:dev")
+    let deleted = toml.delete_path(edited, "profiles.work.environments.dev")?
+    assert !config(toml.parse(deleted)?)?.names.contains("work:dev")
+}

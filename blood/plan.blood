@@ -1,0 +1,103 @@
+namespace guise
+
+priv struct Plan {
+    values: Map<str, str>,
+    unset: Vec<str>,
+    fallback_risk: bool,
+}
+
+priv fn plan(paths: Paths, p: Target) -> Plan needs { std.sys.Fs } fails { Problem } {
+    let values = p.variables.clone()
+    let unset: Vec<str> = []
+    let risk = false
+    for id in p.tools {
+        let dir = directory(paths, p, id)?
+        let options: toml.Value = p.options.lookup(id) ?? .Table([])
+        match id {
+            "claude" => { values.insert("CLAUDE_CONFIG_DIR", dir.clone()) },
+            "codex" => { values.insert("CODEX_HOME", dir.clone()) },
+            "github" => {
+                values.insert("GH_CONFIG_DIR", dir.clone())
+                values.insert("GH_HOST", string_field(options, "host", "github.com")?)
+            },
+            "git" => {
+                values.insert("GIT_CONFIG_GLOBAL", "$dir/config")
+                if options.get_str("name") is .Some(name) {
+                    let email = string_field(options, "email", "")?
+                    values.insert("GIT_AUTHOR_NAME", name.clone())
+                    values.insert("GIT_COMMITTER_NAME", name.clone())
+                    values.insert("GIT_AUTHOR_EMAIL", email.clone())
+                    values.insert("GIT_COMMITTER_EMAIL", email.clone())
+                }
+                if options.get_str("ssh_identity") is .Some(path) {
+                    let quoted = std.text.replace(expand(paths.home, path)?, "'", "'\\''")
+                    values.insert("GIT_SSH_COMMAND", "ssh -o IdentitiesOnly=yes -i '$quoted'")
+                }
+            },
+            "aws" => {
+                values.insert("AWS_CONFIG_FILE", "$dir/config")
+                values.insert("AWS_SHARED_CREDENTIALS_FILE", "$dir/credentials")
+                values.insert("AWS_LOGIN_CACHE_DIRECTORY", "$dir/login")
+                values.insert("AWS_EC2_METADATA_DISABLED", "true")
+                values.insert("BOTO_CONFIG", "/dev/null")
+                if options.get_str("profile") is .Some(name) { values.insert("AWS_PROFILE", name.clone()) }
+                if options.get_str("region") is .Some(location) {
+                    values.insert("AWS_REGION", location.clone())
+                    values.insert("AWS_DEFAULT_REGION", location.clone())
+                }
+            },
+            "gcloud" => {
+                values.insert("CLOUDSDK_CONFIG", dir.clone())
+                values.insert("CLOUDSDK_ACTIVE_CONFIG_NAME", gcloud_name(p, options)?)
+                let fields: Vec<(str, str)> = [
+                    ("project", "CLOUDSDK_CORE_PROJECT"), ("account", "CLOUDSDK_CORE_ACCOUNT"),
+                    ("region", "CLOUDSDK_COMPUTE_REGION"), ("zone", "CLOUDSDK_COMPUTE_ZONE"),
+                    ("impersonate", "CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT"),
+                ]
+                for field in fields {
+                    let (key, var) = field
+                    if options.get_str(key) is .Some(s) { values.insert(var.clone(), s.clone()) }
+                }
+                let file = "application_default_credentials.json"
+                if metadata("$dir/$file")? is .Some(st) {
+                    if st.kind != .File { fail invalid() }
+                    values.insert("GOOGLE_APPLICATION_CREDENTIALS", "$dir/$file")
+                } else {
+                    risk = metadata("${paths.home}/.config/gcloud/$file")?.is_some()
+                        || metadata("${paths.config}/gcloud/$file")?.is_some()
+                }
+            },
+            "gemini" => {
+                values.insert("GEMINI_CLI_HOME", std.path.parent(dir) catch { _ => fail invalid() })
+                values.insert("GEMINI_FORCE_FILE_STORAGE", "true")
+            },
+            "pi" => {
+                values.insert("PI_CODING_AGENT_DIR", dir.clone())
+                values.insert("PI_CODING_AGENT_SESSION_DIR", "$dir/sessions")
+            },
+            "kubectl" => {
+                values.insert("KUBECONFIG", "$dir/config")
+                values.insert("KUBECTL_KUBERC", "false")
+            },
+            "vercel" => (),
+            _ => fail invalid(),
+        }
+    }
+    // A second adapter can clear a variable owned by the first one.
+    for id in p.tools {
+        for key in adapter_keys(id) {
+            if !values.contains(key) && !unset.contains(key) { unset.push(key.clone()) }
+        }
+    }
+    unset.sort()
+    Plan { values, unset, fallback_risk: risk }
+}
+
+priv fn redacted(plan: Plan) -> str {
+    let names = plan.values.keys_view().to_vec()
+    names.sort()
+    let out = ""
+    for key in names { out.push("$key=<redacted>\n") }
+    for key in plan.unset { out.push("unset $key\n") }
+    out
+}

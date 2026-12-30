@@ -1,0 +1,165 @@
+namespace guise
+
+priv fn tool_names() -> Vec<str> {
+    ["claude", "codex", "gcloud", "github", "gh", "git", "aws", "vercel", "vc", "pi", "gemini", "kubectl"]
+}
+
+priv fn disabled(id: str, name: str) -> Problem {
+    let bin = executable(id)
+    let message = "$bin is not enabled for $name\n  Enable: guise add ${base(name)} $bin"
+    if id != "git" && id != "kubectl" { message.push("\n  Sign in if needed: guise login $name $bin") }
+    Problem { message }
+}
+
+priv fn missing_mise() -> str {
+    "mise is required but was not found on PATH. Install: https://mise.jdx.dev/getting-started.html or set resolver = \"auto\""
+}
+
+priv fn source_label(paths: Paths, source: str) -> str {
+    if source.starts_with("binding: ") || source.starts_with("project: ") {
+        return "${source[0..7]} · ${short_path(paths, source[9..].clone())}"
+    }
+    source.clone()
+}
+
+priv fn drift(paths: Paths, id: str, env: Plan) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let warnings: Vec<str> = []
+    let bin = executable(id)
+    let expected = "${paths.data}/guise/shims/$bin"
+    if std.sys.which(bin, .BinaryOnly) != .Some(expected) { warnings.push("PATH bypasses $bin shim") }
+    for k in adapter_keys(id) {
+        if std.sys.Env.var(k) is .Some(value) && env.values.lookup(k) != .Some(value) {
+            warnings.push("$k differs from active profile")
+        }
+    }
+    warnings
+}
+
+priv fn diagnostic(paths: Paths, p: Target, id: str) -> str needs { std.sys.Fs } fails { Problem } {
+    let opts = effective(p, id)
+    let dir = directory(paths, p, id)?
+    match id {
+        "claude" => "keychain isolation unverified",
+        "codex" => "native credential storage · isolation unverified",
+        "github" => string_field(opts, "host", "github.com")?,
+        "git" => "profile gitconfig",
+        "pi" => string_field(opts, "provider", "interactive provider selection")?,
+        "gemini" => "interactive Google login",
+        "vercel" => string_field(opts, "scope", "native scope")?,
+        "gcloud" => {
+            let n = gcloud_name(p, opts)?
+            let config = if metadata("$dir/configurations/config_$n")?.is_some() { "present" } else { "missing" }
+            let adc = if metadata("$dir/application_default_credentials.json")?.is_some() { "present" } else { "missing; SDK fallback possible" }
+            "configuration $n ($config), ADC $adc"
+        },
+        "aws" => {
+            let profile = string_field(opts, "profile", "default")?
+            let location = string_field(opts, "region", "native region")?
+            "$profile · $location"
+        },
+        "kubectl" => {
+            if metadata("$dir/config")?.is_none() { return "missing kubeconfig" }
+            let context = string_field(opts, "context", "current context")?
+            let ns = string_field(opts, "namespace", "context namespace")?
+            "$context · $ns"
+        },
+        _ => fail invalid(),
+    }
+}
+
+@derive(std.Json)
+priv struct Row {
+    key: str,
+    value: str,
+}
+
+@derive(std.Json)
+priv struct Diagnosis {
+    schema_version: u64,
+    authentication_checked: bool,
+    warnings: Vec<str>,
+    source: str,
+    target: Option<str>,
+    checks: Vec<Row>,
+}
+
+priv fn doctor(paths: Paths, root: toml.Value, c: Config, json: bool) -> str
+    needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    let warnings: Vec<str> = []
+    let mode = string_field(table(root, "settings")?, "resolver", "auto")?
+    let selection = current(c, paths)?
+    let checks: Vec<Row> = [
+        Row { key: "shell", value: std.sys.Env.var("GUISE_SHELL") ?? "not activated" },
+        Row { key: "resolver", value: mode.clone() },
+    ]
+    let output = "resolver    $mode\n"
+    if metadata("${paths.config}/guise/config.toml")?.is_none() { warnings.push("Missing config · run guise init") }
+    if (std.sys.Env.var("PATH") ?? "").starts_with("${paths.data}/guise/shims:") == false {
+        warnings.push("Guise shims are not first on PATH")
+    }
+    for bin in binaries(c)? {
+        if !usable("${paths.data}/guise/shims/$bin") { warnings.push("Missing $bin shim · run guise reshim") }
+    }
+    if mode != "path" && find_program(search(paths)?, "mise").is_none() {
+        if mode == "auto" { warnings.push("PATH (fallback) · Install mise: https://mise.jdx.dev/getting-started.html") }
+        else { warnings.push(missing_mise()) }
+    }
+    for key in keys(c.bindings)? {
+        let path = expand(paths.home, key)?
+        if metadata(path)?.is_none() { warnings.push("Missing bound directory: ${short_path(paths, path)}") }
+    }
+    if std.sys.Env.var("GUISE_ACTIVE_PROFILE") is .Some(active) && !c.names.contains(active) {
+        warnings.push("Shell references a deleted profile")
+    }
+    let _ = automatic(c, paths, canonical(".")?) catch {
+        Problem { message } => { warnings.push(message.clone()); Selection { profile: .None, source: "none" } },
+    }
+    for name in c.names {
+        let p = target(c, name)?
+        let env = plan(paths, p)?
+        if env.fallback_risk { warnings.push("$name: missing ADC; SDK fallback possible") }
+        for id in p.tools {
+            let dir = directory(paths, p, id)?
+            output.push("$name  $id  ${short_path(paths, dir)}\n")
+            let note = diagnostic(paths, p, id)?
+            output.push("  $note\n")
+            checks.push(Row { key: "$name · $id", value: note.clone() })
+            if metadata(dir)? is .Some(st) {
+                let m = st.mode & 511
+                if m != 448 { warnings.push("$dir mode 0${m / 64}${(m / 8) % 8}${m % 8}") }
+            } else { warnings.push("Missing directory: $dir") }
+            for key in resources(id) {
+                let r = resource(paths, p, id, key)?
+                if r.enabled && (sync_resource(r, false) ?? true) {
+                    let reason = if key == "statusline" { "outdated shared setting" } else { "missing shared link" }
+                    warnings.push("$name $id $key: $reason")
+                }
+            }
+            for warning in drift(paths, id, env) {
+                if !warnings.contains(warning) { warnings.push(warning.clone()) }
+            }
+        }
+    }
+    if json {
+        let result = Diagnosis { schema_version: 1, authentication_checked: false, target: selection.profile, source: selection.source, checks, warnings }
+        return "${std.json.encode(result)}\n"
+    }
+    for warning in warnings { output.push("! $warning\n") }
+    output
+}
+
+priv fn explain(paths: Paths, c: Config) -> str needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    let s = current(c, paths)?
+    let cwd = canonical(".")?
+    let out = "${s.profile ?? "none"}  ${source_label(paths, s.source)}\n  directory   ${short_path(paths, cwd)}\n"
+    for key in keys(c.bindings)? {
+        let dir = canonical(expand(paths.home, key)?)?
+        if within(dir, cwd) {
+            let mark = if s.source == "binding: $key" { " ✓" } else { "" }
+            let name = string_field(c.bindings, key, "")?
+            out.push("  binding     ${short_path(paths, dir)} → $name$mark\n")
+        }
+    }
+    if !c.fallback.is_empty() { out.push("  default     ${c.fallback}\n") }
+    out
+}

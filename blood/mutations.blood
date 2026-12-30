@@ -1,0 +1,111 @@
+namespace guise
+
+priv fn mutating(args: Vec<str>) -> bool {
+    match args.get_cloned(0) ?? "" {
+        "init" | "reshim" | "create" | "delete" | "rename" | "add" | "remove" | "set" | "unset" |
+        "isolate" | "inherit" | "bind" | "unbind" | "trust" | "untrust" => true,
+        "share" | "unshare" => args.len() > 1,
+        "opencode" => args.len() == 2,
+        "environment" => args.get_cloned(1) != .Some("list"),
+        _ => false,
+    }
+}
+
+priv fn update_trust(paths: Paths, c: Config, enable: bool) -> str needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let .Some(found) = project_file(canonical(".")?)? else { fail Problem { message: "no guise.toml found" } }
+    let (file, name, digest) = found
+    let dir = "${paths.state}/guise"
+    let path = "$dir/trust.toml"
+    let raw = if metadata(path)?.is_some() { std.sys.Fs.read_text(path) catch { _ => fail invalid() } } else { "" }
+    let key = toml.format_toml_string(file)
+    let doc = parse_doc(raw)?
+    for k in keys(doc)? { let _ = string_field(doc, k, "")? }
+    if enable {
+        let _ = select(c, name, "project")?
+        put(mut raw, key, toml.format_toml_string(digest))?
+    } else if doc.get(file).is_some() { erase(mut raw, key)? }
+    let _ = private_dir(dir)?
+    save(path, raw)?
+    let verb = if enable { "Trusted" } else { "Untrusted" }
+    "✓ $verb ${short_path(paths, file)}\n"
+}
+
+priv fn binding(mut raw: str, paths: Paths, c: Config, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let bind = args[0] == "bind"
+    let i: u64 = if bind { 2 } else { 1 }
+    if args.len() < i || args.len() > i + 1 { fail invalid() }
+    let input = args.get_cloned(i) ?? "."
+    let dir = canonical(if input.starts_with("~") { expand(paths.home, input)? } else { input.clone() })?
+    let removed = false
+    for key in keys(c.bindings)? {
+        if canonical(expand(paths.home, key)?)? == dir {
+            erase(mut raw, "bindings.${toml.format_toml_string(key)}")?
+            removed = true
+        }
+    }
+    if bind {
+        let .Some(st) = metadata(dir)? else { fail Problem { message: "not a directory: $dir" } }
+        if st.kind != .Dir { fail Problem { message: "not a directory: $dir" } }
+        let name = qualify(c, paths, args[1])?
+        let _ = select(c, name, "binding")?
+        put(mut raw, "bindings.${toml.format_toml_string(dir)}", toml.format_toml_string(name))?
+        return "${short_path(paths, dir)} → $name"
+    }
+    if !removed { fail Problem { message: "no binding here" } }
+    "Unbound ${short_path(paths, dir)}"
+}
+
+priv fn mutate(paths: Paths, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Tty, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let dir = "${paths.config}/guise"
+    let _ = private_dir(dir)?
+    let lock = std.sys.Fs.open("$dir/config.lock", .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let st = std.sys.Fs.stat_fd(lock)?
+    if st.kind != .File || st.nlink != 1 { fail invalid() }
+    std.sys.set_file_mode(lock, 384)?
+    std.sys.Fs.lock(lock, .Exclusive)?
+    if args[0] == "opencode" { return plugin(paths, args[1])? }
+    let file = "$dir/config.toml"
+    check_private(file)?
+    let exists = metadata(file)?.is_some()
+    let raw = if exists { std.sys.Fs.read_text(file) catch { _ => fail invalid() } } else { "schema_version = 1\n" }
+    let doc = parse_doc(raw)?
+    let c = config(doc)?
+    validate(paths, c)?
+    let action = args[0].clone()
+    let changes: Vec<str> = []
+    if action == "init" || action == "reshim" {
+        if args.len() != 1 { fail invalid() }
+        if action == "init" {
+            let mode = string_field(table(doc, "settings")?, "resolver", "auto")?
+            if mode != "path" && find_program(search(paths)?, "mise").is_none() {
+                if mode == "mise" { fail Problem { message: missing_mise() } }
+                std.sys.Stdio.eprintln("  mise not found · using PATH\n  Install mise for tool version management: https://mise.jdx.dev/getting-started.html")
+            }
+            if !exists { save(file, raw)?; changes.push("Created config") }
+            for name in c.names { provision(paths, target(c, name)?, mut changes)? }
+        }
+        if reshim(paths, c)? { changes.push("Shims updated") }
+        if changes.is_empty() { changes.push("Already up to date") }
+        return "✓ ${std.text.join(changes, "\n✓ ")}\n"
+    }
+    if action == "share" || action == "unshare" { return share(paths, c, raw, args)? }
+    if action == "trust" || action == "untrust" {
+        if args.len() != 1 { fail invalid() }
+        return update_trust(paths, c, action == "trust")?
+    }
+    let purge: Vec<str> = []
+    let (message, prepare) = if action == "bind" || action == "unbind" {
+        (binding(mut raw, paths, c, args)?, "")
+    } else { edit_profile(mut raw, paths, c, args, mut purge)? }
+    let updated = config(parse_doc(raw)?)?
+    validate(paths, updated)?
+    if !prepare.is_empty() { provision(paths, target(updated, prepare)?, mut changes)? }
+    if binaries(c)? != binaries(updated)? { let _ = reshim(paths, updated)? }
+    save(file, raw)?
+    for path in purge {
+        if canonical(path)? != path { fail Problem { message: "purge path changed after confirmation" } }
+        std.sys.Fs.remove_tree(path)?
+    }
+    "✓ $message\n"
+}

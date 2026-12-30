@@ -1,0 +1,140 @@
+namespace guise
+
+priv fn short_path(paths: Paths, path: str) -> str {
+    if !within(paths.home, path) { return path.clone() }
+    if path == paths.home { return "~" }
+    "~${path[paths.home.len()..]}"
+}
+
+priv fn label(c: Config, p: Target) -> str fails { Problem } {
+    if p.explicit { return "  explicit only" }
+    if !p.environment.is_empty() && target(c, p.parent)?.default_env == p.environment {
+        return "  default"
+    }
+    ""
+}
+
+priv fn listing(c: Config, active: str) -> str fails { Problem } {
+    if c.names.is_empty() { return "No profiles. Run `guise create <name>`.\n" }
+    let width: u64 = 0
+    for name in c.names { width = std.num.max(width, name.len()) }
+    let result = ""
+    for name in c.names {
+        let p = target(c, name)?
+        result.push(if base(active) == name { "● " } else { "  " })
+        if p.tools.is_empty() {
+            result.push(name)
+        } else {
+            std.text.push_pad_end(mut result, name, width, std.text.Char(' '))
+            result.push("  ")
+            result.push(std.text.join(p.tools, " · "))
+            result.push(label(c, p)?)
+        }
+        result.push("\n")
+    }
+    result
+}
+
+priv fn tool_scope(p: Target, id: str) -> str {
+    if p.environment.is_empty() { return "profile" }
+    if p.isolated.contains(id) { return "isolated" }
+    "inherited"
+}
+
+priv fn storage(p: Target, id: str) -> str {
+    if tool_scope(p, id) == "inherited" { return p.parent_storage.clone() }
+    p.storage.clone()
+}
+
+priv fn directory(paths: Paths, p: Target, id: str) -> str fails { Problem } {
+    let n = storage(p, id)
+    let home = paths.home.clone()
+    match id {
+        "claude" => {
+            if p.options.lookup(id) is .Some(options) {
+                if options.get_str("config_dir") is .Some(path) { return expand(home, path)? }
+            }
+            "$home/.claude-$n"
+        },
+        "codex" | "pi" | "aws" => "$home/.$id-$n",
+        "kubectl" => "$home/.kube-$n",
+        "gemini" => "$home/.gemini-$n/.gemini",
+        "github" => "${paths.config}/gh-$n",
+        "vercel" | "gcloud" | "git" => "${paths.config}/$id-$n",
+        _ => fail invalid(),
+    }
+}
+
+priv fn private_field(field: str) -> bool {
+    match field {
+        "account" | "name" | "email" | "impersonate" => true,
+        _ => false,
+    }
+}
+
+@derive(std.Json)
+priv struct ToolInfo {
+    storage: str,
+    directory: str,
+    exists: bool,
+    settings: Map<str, std.json.Value>,
+}
+
+@derive(std.Json)
+priv struct Inspection {
+    schema_version: u64,
+    target: str,
+    profile: str,
+    environment: Option<str>,
+    default_environment: Option<str>,
+    explicit_only: bool,
+    tools: Map<str, ToolInfo>,
+    environment_keys: Vec<str>,
+}
+
+priv fn optional(s: str) -> Option<str> {
+    if s.is_empty() { .None } else { .Some(s.clone()) }
+}
+
+priv fn show(paths: Paths, name: str, p: Target, json: bool) -> str needs { std.sys.Fs } fails { Problem } {
+    let tools: Map<str, ToolInfo> = Map.new()
+    let result = "$name\n"
+    if !p.description.is_empty() { result.push("  ${p.description}\n") }
+    for id in p.tools {
+        let dir = directory(paths, p, id)?
+        let settings: Map<str, std.json.Value> = Map.new()
+        let options: toml.Value = p.options.lookup(id) ?? .Table([])
+        let details: Vec<str> = [tool_scope(p, id)]
+        for key in keys(options)? {
+            if options.get_bool(key) is .Some(b) {
+                settings.insert(key.clone(), .Bool(b))
+            } else {
+                let text = if private_field(key) { "<redacted>" } else { string_field(options, key, "")? }
+                details.push("$key=$text")
+                settings.insert(key.clone(), .Str(text))
+            }
+        }
+        if json {
+            let exists = if metadata(dir)? is .Some(stat) { stat.kind == .Dir } else { false }
+            tools.insert(id.clone(), ToolInfo { storage: tool_scope(p, id), directory: dir, exists, settings })
+        } else {
+            result.push("  ")
+            std.text.push_pad_end(mut result, id, 10, std.text.Char(' '))
+            result.push("  ${short_path(paths, dir)}\n")
+            if !p.environment.is_empty() {
+                result.push("    ")
+                result.push(std.text.join(details, " · "))
+                result.push("\n")
+            }
+        }
+    }
+    if !json { return result }
+    let env_keys = p.variables.keys_view().to_vec()
+    env_keys.sort()
+    let info = Inspection {
+        schema_version: 1, target: name.clone(), profile: p.parent.clone(),
+        environment: optional(p.environment), default_environment: optional(p.default_env),
+        explicit_only: p.explicit, tools, environment_keys: env_keys,
+    }
+    "${std.json.encode(info)}\n"
+}

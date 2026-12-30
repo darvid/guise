@@ -1,0 +1,327 @@
+namespace guise
+
+priv fn template(shell: str) -> str {
+    if shell == "fish" {
+        return """
+        function _guise_path
+            if test "$$PATH[1]" != @SHIMS@
+                set -gx PATH @SHIMS@ (string match -v -- @SHIMS@ $$PATH)
+            end
+        end
+        function _guise_apply
+            _guise_path
+            set -l code (@GUISE@ __hook fish $$argv | string collect)
+            or return 1
+            test -n "$$code"; or return 1
+            eval "$$code"
+        end
+        function _guise_refresh --on-variable PWD
+            if status is-interactive
+                _guise_apply chdir
+            else
+                _guise_apply refresh
+            end
+        end
+        function _guise_prompt --on-event fish_prompt
+            _guise_path
+        end
+        function guise
+            switch "$$argv[1]"
+                case use switch auto off
+                    _guise_apply $$argv
+                case rename environment
+                    @GUISE@ $$argv; or return 1
+                    if test "$$argv[1]" = environment
+                        set -e argv[1]
+                        switch "$$argv[1]"
+                            case delete
+                                _guise_apply deleted; or begin; _guise_apply clear; return 1; end
+                                return
+                            case create
+                                _guise_apply refresh
+                                return
+                            case rename
+                            case '*'
+                                return 0
+                        end
+                    end
+                    set -l names (string match -v -- -- $$argv[2..-1])
+                    test (count $$names) -eq 2; or return 0
+                    if not _guise_apply renamed "$$names[1],$$names[2]"
+                        _guise_apply clear
+                        return 1
+                    end
+                case delete
+                    @GUISE@ $$argv; or return 1
+                    if not _guise_apply deleted
+                        _guise_apply clear
+                        return 1
+                    end
+                case bind unbind trust untrust add remove init set unset isolate inherit
+                    @GUISE@ $$argv; and _guise_apply refresh
+                case '*'
+                    @GUISE@ $$argv
+            end
+        end
+        _guise_apply refresh
+        """
+    }
+    let common = """
+    _guise_path() {
+      local dir=@SHIMS@
+      case "$$PATH:" in
+        "$$dir:"*) ;;
+        *) export PATH="$$dir:$${PATH//"$$dir:"/}" ;;
+      esac
+    }
+    _guise_apply() {
+      local code
+      case $$- in *a*|*x*) echo 'guise: disable allexport and tracing first' >&2; return 1;; esac
+      _guise_path
+      code=$$(@GUISE@ __hook "$$_guise_shell" "$$@") || {
+        if [ "$$1" = refresh ] || [ "$$1" = chdir ]; then
+          _guise_pwd=
+          echo "guise: shell still has the previous environment; correct the error or run guise off" >&2
+        fi
+        return 1
+      }
+      eval "$$code" || return 1
+      _guise_pwd=$$PWD
+    }
+    _guise_refresh() {
+      _guise_path
+      if [ "$${_guise_pwd-}" != "$$PWD" ]; then
+        case $$- in
+          *i*) _guise_apply chdir ;;
+          *) _guise_apply refresh ;;
+        esac
+      fi
+    }
+    guise() {
+      case "$${1-}" in
+        use|switch|auto|off) _guise_apply "$$@" ;;
+        rename|environment)
+          @GUISE@ "$$@" || return
+          if [ "$$1" = environment ]; then
+            shift
+            case "$${1-}" in
+              list) return 0 ;;
+              delete) _guise_apply deleted || { _guise_apply clear; return 1; }; return ;;
+              create) _guise_apply refresh; return ;;
+              rename) ;;
+              *) return 0 ;;
+            esac
+          fi
+          shift
+          if [ "$${1-}" = -- ]; then shift; fi
+          [ "$$#" -ge 2 ] || return 0
+          _guise_apply renamed "$$1,$${3-$$2}" || { _guise_apply clear; return 1; }
+          ;;
+        delete)
+          @GUISE@ "$$@" || return
+          _guise_apply deleted || { _guise_apply clear; return 1; }
+          ;;
+        bind|unbind|trust|untrust|add|remove|init|set|unset|isolate|inherit) @GUISE@ "$$@" && _guise_apply refresh ;;
+        *) @GUISE@ "$$@" ;;
+      esac
+    }
+    """
+    let suffix = if shell == "bash" {
+        """
+        _guise_shell=bash
+        case "$$(declare -p PROMPT_COMMAND 2>/dev/null)" in
+          *"_guise_refresh"*) ;;
+          "declare -a "*) PROMPT_COMMAND+=(_guise_refresh) ;;
+          *) PROMPT_COMMAND="$${PROMPT_COMMAND:+$$PROMPT_COMMAND; }_guise_refresh" ;;
+        esac
+        if ! declare -F cd >/dev/null; then
+          cd() { builtin cd "$$@" || return; _guise_refresh; }
+        fi
+        _guise_apply refresh
+        """
+    } else {
+        """
+        _guise_shell=zsh
+        autoload -Uz add-zsh-hook
+        add-zsh-hook chpwd _guise_refresh
+        add-zsh-hook precmd _guise_refresh
+        _guise_apply refresh
+        """
+    }
+    "$common\n$suffix"
+}
+
+priv fn quote(shell: str, s: str) -> str {
+    let value = if shell == "fish" {
+        std.text.replace(std.text.replace(s, "\\", "\\\\"), "'", "\\'")
+    } else {
+        std.text.replace(s, "'", "'\\''")
+    }
+    "'$value'"
+}
+
+priv fn check_shell(shell: str) fails { Problem } {
+    if shell != "bash" && shell != "fish" && shell != "zsh" {
+        fail Problem { message: "expected bash, fish or zsh" }
+    }
+}
+
+priv fn activate(paths: Paths, shell: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Problem } {
+    check_shell(shell)?
+    let binary = quote(shell, binary_path()?)
+    let shims = quote(shell, "${paths.data}/guise/shims")
+    if shims.contains("@GUISE@") { fail invalid() }
+    let script = std.text.replace(template(shell), "@SHIMS@", shims)
+    let result = std.text.replace(script, "@GUISE@", binary)
+    "$result\n"
+}
+
+priv fn assign(shell: str, key: str, value: Option<str>) -> str {
+    if value is .Some(s) {
+        let escaped = quote(shell, s)
+        if shell == "fish" { return "set -gx $key $escaped\n" }
+        return "export $key=$escaped\n"
+    }
+    if shell == "fish" { return "set -eg $key\n" }
+    "unset $key\n"
+}
+
+priv fn narrow_path(path: str) -> str {
+    let clean = std.text.replace(std.text.replace(std.text.replace(path, "\n", "?"), "\r", "?"), "\u{1b}", "?")
+    if std.text.str_width(clean) <= 32 { return clean }
+    let prefix = if clean.starts_with("~/") { "~/…" } else { "/…" }
+    let available = 32 - std.text.str_width(prefix)
+    let start = clean.len()
+    while start > 0 {
+        let prev = std.text.floor_char_boundary(clean, start - 1)
+        let width = std.text.str_width(clean[prev..start].clone())
+        if width > available { break }
+        available -= width
+        start = prev
+    }
+    for i in start..clean.len() {
+        if clean.byte(i) == 47 { start = i; break }
+    }
+    "$prefix${clean[start..]}"
+}
+
+priv fn paint(enabled: bool, code: str, value: str) -> str {
+    if !enabled { return value.clone() }
+    "\u{1b}[${code}m$value\u{1b}[0m"
+}
+
+priv fn hook(paths: Paths, c: Config, args: Vec<str>, statusline: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Problem } {
+    let shell = args[1].clone()
+    check_shell(shell)?
+    let action = args[2].clone()
+    let out = ""
+    if action != "renamed" && action != "use" && args.len() != 3 { fail invalid() }
+    let selection = match action {
+        "use" | "switch" => {
+            if action == "use" && args.len() != 4 { fail Problem { message: "usage: guise use PROFILE" } }
+            let selected_name = if action == "switch" { choose(c)? } else { qualify(c, paths, args[3])? }
+            let selected = select(c, selected_name, "explicit")?
+            out.push(assign(shell, "GUISE_SESSION_DISABLED", .None))
+            out.push(assign(shell, "GUISE_SESSION_OVERRIDE", selected.profile))
+            selected
+        },
+        "off" | "auto" | "clear" => {
+            out.push(assign(shell, "GUISE_SESSION_OVERRIDE", .None))
+            let disabled: Option<str> = if action == "off" { .Some("1") } else { .None }
+            out.push(assign(shell, "GUISE_SESSION_DISABLED", disabled))
+            if action == "auto" { automatic(c, paths, canonical(".")?)? }
+            else { Selection { profile: .None, source: "none" } }
+        },
+        "deleted" => {
+            if std.sys.Env.var("GUISE_SESSION_OVERRIDE") is .Some(old) && !c.names.contains(base(old)) {
+                out.push(assign(shell, "GUISE_SESSION_OVERRIDE", .None))
+                automatic(c, paths, canonical(".")?)?
+            } else { current(c, paths)? }
+        },
+        "renamed" if args.len() == 4 => {
+            let pair = std.text.split(args[3], ",")
+            if pair.len() != 2 || !valid_name(pair[1]) { fail invalid() }
+            let old = std.sys.Env.var("GUISE_SESSION_OVERRIDE") ?? ""
+            let fields = std.text.split(old, ":")
+            let next = if fields[0] == pair[0] {
+                "${pair[1]}${old[fields[0].len()..]}"
+            } else if fields.len() == 2 && (old == pair[0] || pair[0] == ":${fields[1]}") {
+                "${fields[0]}:${pair[1]}"
+            } else { "" }
+            if next.is_empty() { current(c, paths)? }
+            else {
+                out.push(assign(shell, "GUISE_SESSION_OVERRIDE", .Some(next.clone())))
+                select(c, next, "explicit")?
+            }
+        },
+        "refresh" | "chdir" => current(c, paths)?,
+        _ => fail Problem { message: "unsupported shell action" },
+    }
+    let parent: Option<str> = .None
+    let environment: Option<str> = .None
+    let env = if selection.profile is .Some(name) {
+        let p = target(c, name)?
+        parent = .Some(p.parent.clone())
+        environment = optional(p.environment)
+        plan(paths, p)?
+    } else { Plan { values: Map.new(), unset: [], fallback_risk: false } }
+    if env.fallback_risk {
+        out.push("printf '%s\\n' 'guise: profile has no ADC but default ADC exists; SDKs may use another identity' >&2\n")
+    }
+    let old = std.text.split(std.sys.Env.var("GUISE_MANAGED_ENV") ?? "", ":")
+    let keys = union(env.values.keys_view().to_vec(), env.unset)
+    for key in old {
+        if keys.contains(key) || !(allowed(key) || reserved(key)) { continue }
+        let saved = "_guise_saved_$key"
+        if shell == "fish" {
+            out.push("if set -q $saved; set -gx $key \"$$$saved\"; else; set -eg $key; end; set -eg $saved\n")
+        } else {
+            out.push("if [ \"$${$saved+x}\" = x ]; then export $key=\"$${$saved}\"; else unset $key; fi; unset $saved\n")
+        }
+    }
+    for key in keys {
+        if !old.contains(key) {
+            if shell == "fish" {
+                out.push("if set -q $key; set -gu _guise_saved_$key \"$$$key\"; end\n")
+            } else {
+                out.push("if [ \"$${$key+x}\" = x ]; then _guise_saved_$key=\"$${$key}\"; fi\n")
+            }
+        }
+        out.push(assign(shell, key, env.values.lookup(key)))
+    }
+    out.push(assign(shell, "GUISE_ACTIVE_TARGET", selection.profile))
+    out.push(assign(shell, "GUISE_ACTIVE_PROFILE", parent))
+    out.push(assign(shell, "GUISE_ACTIVE_ENVIRONMENT", environment))
+    out.push(assign(shell, "GUISE_MANAGED_ENV", optional(std.text.join(keys, ":"))))
+    out.push(assign(shell, "GUISE_SHELL", .Some(shell.clone())))
+    let enabled = match std.text.ascii_lower_str(std.text.trim(std.sys.Env.var("GUISE_STATUSLINE") ?? "")) {
+        "on" | "true" | "1" | "yes" => true,
+        "off" | "false" | "0" | "no" => false,
+        _ => statusline,
+    }
+    let previous = std.sys.Env.var("GUISE_ACTIVE_TARGET") ?? (std.sys.Env.var("GUISE_ACTIVE_PROFILE") ?? "")
+    let terminal = std.sys.Stdio.is_tty(2)
+    let manual = terminal && environment.is_some() && (action == "use" || action == "auto" || action == "switch")
+    if enabled && (action == "chdir" || manual) && selection.profile is .Some(name) && previous != name {
+        let p = target(c, name)?
+        let tools = p.tools.clone()
+        let list = if tools.is_empty() { "none" } else { std.text.join(tools, ", ") }
+        let source = selection.source.clone()
+        let reason = if source.starts_with("binding: ") || source.starts_with("project: ") {
+            "via ${narrow_path(short_path(paths, source[9..].clone()))}"
+        } else { source.clone() }
+        let color = terminal && std.sys.Env.var("NO_COLOR").is_none() && std.sys.Env.var("TERM") != .Some("dumb")
+        let code = match p.color {
+            "red" => "1;31", "green" => "1;32", "yellow" => "1;33",
+            "blue" => "1;34", "magenta" => "1;35", _ => "1;36",
+        }
+        let heading = paint(color, "2", "guise")
+        let arrow = paint(color, "36", "→")
+        let label = paint(color, code, name)
+        let note = paint(color, "2", "($reason)  ·  tools:")
+        let line = "$heading  $arrow $label $note ${paint(color, "32", list)}"
+        out.push("printf '%s\\n' ${quote(shell, line)} >&2\n")
+    }
+    out.push("true\n")
+    out
+}

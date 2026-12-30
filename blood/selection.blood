@@ -1,0 +1,95 @@
+namespace guise
+
+@derive(std.Json)
+priv struct Selection {
+    profile: Option<str>,
+    source: str,
+}
+
+priv fn select(c: Config, name: str, source: str) -> Selection fails { Problem } {
+    let p = target(c, name)?
+    if p.explicit && source != "session" && source != "explicit" {
+        fail Problem { message: "$name is explicit-only; use guise use or guise exec" }
+    }
+    let full = if !name.contains(":") && !p.default_env.is_empty() {
+        "$name:${p.default_env}"
+    } else { name.clone() }
+    Selection { profile: .Some(full), source: source.clone() }
+}
+
+priv fn metadata(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { Problem } {
+    try { .Some(std.sys.Fs.lstat(path)?) } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None,
+        _ => fail Problem { message: "cannot inspect path" },
+    }
+}
+
+priv fn canonical(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    std.path.resolve(path) catch { _ => fail Problem { message: "cannot resolve path" } }
+}
+
+priv fn project_file(cwd: str) -> Option<(str, str, str)> needs { std.sys.Fs } fails { Problem } {
+    let dir = cwd.clone()
+    while true {
+        let file = std.path.join(dir, "guise.toml")
+        if metadata(file)? is .Some(stat) {
+            if stat.kind != .File { fail Problem { message: "project must be a regular file, not a link" } }
+            let raw = std.sys.Fs.read_text(file) catch { _ => fail Problem { message: "cannot read project" } }
+            let spec = toml.parse(raw) catch { _ => fail Problem { message: "invalid guise.toml" } }
+            let .Some(name) = spec.get_str("profile") else { fail invalid() }
+            if keys(spec)?.len() != 1 { fail invalid() }
+            let digest = std.enc.hex_str(std.crypto.sha256(raw))
+            return .Some((file, name, digest))
+        }
+        if dir == "/" { break }
+        dir = std.path.parent(dir) catch { _ => fail invalid() }
+    }
+    .None
+}
+
+priv fn within(dir: str, path: str) -> bool {
+    dir == "/" || path == dir || path.starts_with("$dir/")
+}
+
+priv fn automatic(c: Config, paths: Paths, cwd: str) -> Selection needs { std.sys.Fs } fails { Problem } {
+    if project_file(cwd)? is .Some(pair) {
+        let (file, name, digest) = pair
+        let trust = read_config("${paths.state}/guise/trust.toml")?
+        if trust.get_str(file) != .Some(digest) {
+            fail Problem { message: "$file requires trust; review it and run guise trust" }
+        }
+        return select(c, name, "project: $file")?
+    }
+    let best = ""
+    let longest: u64 = 0
+    let seen: Vec<str> = []
+    for key in keys(c.bindings)? {
+        let dir = canonical(expand(paths.home, key)?)?
+        if seen.contains(dir) { fail Problem { message: "duplicate directory binding" } }
+        seen.push(dir.clone())
+        if within(dir, cwd) && dir.len() > longest {
+            best = key.clone()
+            longest = dir.len()
+        }
+    }
+    if longest > 0 { return select(c, string_field(c.bindings, best, "")?, "binding: $best")? }
+    if !c.fallback.is_empty() { return select(c, c.fallback, "default")? }
+    Selection { profile: .None, source: "none" }
+}
+
+priv fn current(c: Config, paths: Paths) -> Selection needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    if std.sys.Env.var("GUISE_SESSION_DISABLED").is_some() {
+        return Selection { profile: .None, source: "disabled" }
+    }
+    if std.sys.Env.var("GUISE_SESSION_OVERRIDE") is .Some(name) {
+        return select(c, name, "session")?
+    }
+    automatic(c, paths, canonical(".")?)?
+}
+
+priv fn qualify(c: Config, paths: Paths, name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    if !name.starts_with(":") { return name.clone() }
+    let .Some(active) = current(c, paths)?.profile else { fail Problem { message: "no active profile" } }
+    let p = target(c, active)?
+    "${p.parent}$name"
+}
