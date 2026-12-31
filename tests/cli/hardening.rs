@@ -122,17 +122,21 @@ fn fish_restores_shim_priority_after_late_path_changes() {
         emit fish_prompt
         set -gx PATH $HOME/bin $PATH
         emit fish_preexec 'git status'
-        for bin in git gh vercel
-            test (command -s $bin) = "$HOME/.local/share/guise/shims/$bin"; or exit 1
-        end
-        test (gh) = wrapper; or exit 2
-        test (count (string match -- "$HOME/.local/share/guise/shims" $PATH)) -eq 1
+        command -s git gh vercel
+        gh
+        string match -- "$HOME/.local/share/guise/shims" $PATH
     "#;
-    success(
+    let output = success(
         h.cmd(String::from_utf8(fish.stdout).unwrap().trim())
             .args(["--no-config", "-c", script])
             .output()
             .unwrap(),
+    );
+    let shims = h.path(".local/share/guise/shims");
+    let dir = shims.display();
+    assert_eq!(
+        output,
+        format!("{dir}/git\n{dir}/gh\n{dir}/vercel\nwrapper\n{dir}\n")
     );
 }
 
