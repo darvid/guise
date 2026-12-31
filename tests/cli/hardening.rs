@@ -124,11 +124,7 @@ fn fish_restores_shim_priority_after_late_path_changes() {
         emit fish_preexec 'git status'
         command -s git gh vercel
         gh
-        for entry in $PATH
-            if test "$entry" = "$HOME/.local/share/guise/shims"
-                echo "$entry"
-            end
-        end
+        printf '%s\n' $PATH
     "#;
     let output = success(
         h.cmd(String::from_utf8(fish.stdout).unwrap().trim())
@@ -136,12 +132,14 @@ fn fish_restores_shim_priority_after_late_path_changes() {
             .output()
             .unwrap(),
     );
+    let mut lines = output.lines();
     let shims = h.path(".local/share/guise/shims");
-    let dir = shims.display();
-    assert_eq!(
-        output,
-        format!("{dir}/git\n{dir}/gh\n{dir}/vercel\nwrapper\n{dir}\n")
-    );
+    for bin in ["git", "gh", "vercel"] {
+        assert_eq!(lines.next(), shims.join(bin).to_str(), "{output}");
+    }
+    assert_eq!(lines.next(), Some("wrapper"), "{output}");
+    assert_eq!(lines.next(), shims.to_str(), "{output}");
+    assert!(!lines.any(|dir| Some(dir) == shims.to_str()), "{output}");
 }
 
 #[test]
