@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/darvid/guise/compare/v0.8.1...v0.9.0) (2026-12-31)
+
+
+### Features
+
+* ship Blood builds on Apple Silicon and Linux ([#23](https://github.com/darvid/guise/issues/23)) ([707a388](https://github.com/darvid/guise/commit/707a38852d6cb051057415331bc605fadb66d7183b507b1492b365c05da541b0))
+
 ## [0.8.1](https://github.com/darvid/guise/compare/v0.8.0...v0.8.1) (2026-12-31)
 
 
