@@ -38,7 +38,7 @@ jobs:
           test "$TAG" = "v$version"
           test "$version" = "$(jq -er '.["."]' .release-please-manifest.json)"
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y fish zsh
+        run: sudo apt-get update && sudo apt-get install -y fish zsh clang lld
       # Homebrew no longer provides an Intel macOS bottle for Fish.
       - name: Use the universal Fish binary
         if: runner.os == 'macOS'
@@ -57,8 +57,53 @@ jobs:
           cargo test --locked
           cargo build --release --locked
           python3 tests/bench.py
+      - name: Install checksum-pinned Blood compiler
+        if: matrix.runner != 'macos-15-intel'
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64)
+              platform=linux-x86_64
+              digest=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
+            Linux-ARM64)
+              platform=linux-arm64
+              digest=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;;
+            macOS-ARM64)
+              platform=macos-arm64
+              digest=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 ;;
+            *) exit 1 ;;
+          esac
+          curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-$platform.tar.gz" -o blood.tar.gz
+          echo "$digest  blood.tar.gz" | shasum -a 256 -c -
+          mkdir blood-toolchain
+          tar -xzf blood.tar.gz -C blood-toolchain
+          echo "$RUNNER_TEMP/blood-toolchain" >> "$GITHUB_PATH"
+      - name: Check Blood against the Rust reference
+        if: matrix.runner != 'macos-15-intel'
+        run: |
+          blood --version
+          python3 blood/release.py
+          python3 blood/parity.py
+          python3 blood/interactive.py
+          python3 blood/install_test.py
+      - name: Test and package the selected release binary
+        env:
+          RUNNER_LABEL: ${{ matrix.runner }}
+        run: |
           target=$(rustc -vV | awk '/^host:/ {print $2}')
-          tar -czf "guise-$target.tar.gz" -C target/release guise
+          mkdir -p target/dist
+          case "$RUNNER_LABEL:$target" in
+            macos-15-intel:x86_64-apple-darwin)
+              cp target/release/guise target/dist/guise ;;
+            macos-15:aarch64-apple-darwin|ubuntu-24.04:x86_64-unknown-linux-gnu|ubuntu-24.04-arm:aarch64-unknown-linux-gnu)
+              cp target/guise-blood target/dist/guise ;;
+            *) exit 1 ;;
+          esac
+          target/dist/guise --version
+          GUISE_TEST_BINARY="$PWD/target/dist/guise" cargo test --locked --test cli
+          tar -czf "guise-$target.tar.gz" -C target/dist guise
+          tar -xOzf "guise-$target.tar.gz" guise | cmp - target/dist/guise
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.release-tag && !inputs.candidate
         with:

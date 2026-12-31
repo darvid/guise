@@ -61,7 +61,26 @@ def check(home: Path) -> None:
     assert not backup.exists()
     assert config.read_bytes() == original
     run(*restore, success=False)
-    print("Blood install, reinstall, restore and failure rollback passed")
+    # A mise upgrade changes the executable path even if the old release
+    # is already gone. An unrelated link must block the entire refresh.
+    release = home / "installs/new/guise"
+    release.parent.mkdir(parents=True)
+    shutil.copy2(BLOOD, release)
+    claude = shim.parent / "claude"
+    shim.unlink()
+    shim.symlink_to(home / "other-tool")
+    run(release, "reshim", success=False)
+    assert claude.resolve(strict=True) == local
+    assert shim.readlink() == home / "other-tool"
+    shim.unlink()
+    shim.symlink_to(home / "installs/old/guise")
+    run(release, "reshim")
+    run(release, "reshim")
+    assert all(link.resolve(strict=True) == release for link in shim.parent.iterdir())
+    run(local, "reshim")
+    assert all(link.resolve(strict=True) == local for link in shim.parent.iterdir())
+    assert config.read_bytes() == original
+    print("Blood install, reinstall, restore, rollback and shim upgrades passed")
 
 
 if __name__ == "__main__":

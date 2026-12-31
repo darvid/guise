@@ -22,13 +22,17 @@ def version(binary: Path) -> str:
     return result.stdout.strip()
 
 
+def is_blood(banner: str) -> bool:
+    return bool(re.fullmatch(r"guise \d+\.\d+\.\d+ \(Blood(?: preview)?\)", banner))
+
+
 def switch(action: str, binary: Path, backup: Path) -> None:
     current = version(binary)
-    blood = current.endswith(" (Blood preview)")
+    blood = is_blood(current)
     if action == "install":
         if not blood and not re.fullmatch(r"guise \d+\.\d+\.\d+", current):
             raise ValueError(f"Not a Guise release: {binary}")
-        if not version(BUILD).endswith(" (Blood preview)"):
+        if not is_blood(version(BUILD)):
             raise ValueError(f"Not a Blood build: {BUILD}")
         if not blood and os.path.lexists(backup):
             raise ValueError(f"Refusing to overwrite an existing backup: {backup}")
