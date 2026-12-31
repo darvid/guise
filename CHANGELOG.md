@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/darvid/guise/compare/v0.8.0...v0.8.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **fish:** restore shim priority before commands and refine Blood diagnostics ([#21](https://github.com/darvid/guise/issues/21)) ([2b1da7e](https://github.com/darvid/guise/commit/2b1da7e7886aac0a33e96e37f6a0cdc78b2bfaab8e509e5772fe70d0376b9dd7))
+
 ## [0.8.0](https://github.com/darvid/guise/compare/v0.7.0...v0.8.0) (2026-12-28)
 
 
