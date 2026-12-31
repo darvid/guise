@@ -1,5 +1,14 @@
 namespace guise
 
+priv fn color_enabled(fd: i32) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    std.sys.Stdio.is_tty(fd) && std.sys.Env.var("NO_COLOR").is_none() && std.sys.Env.var("TERM") != .Some("dumb")
+}
+
+priv fn paint(enabled: bool, code: str, value: str) -> str {
+    if !enabled { return value.clone() }
+    "\u{1b}[${code}m$value\u{1b}[0m"
+}
+
 priv fn short_path(paths: Paths, path: str) -> str {
     if !within(paths.home, path) { return path.clone() }
     if path == paths.home { return "~" }
@@ -14,20 +23,20 @@ priv fn label(c: Config, p: Target) -> str fails { Problem } {
     ""
 }
 
-priv fn listing(c: Config, active: str) -> str fails { Problem } {
+priv fn listing(c: Config, active: str, color: bool) -> str fails { Problem } {
     if c.names.is_empty() { return "No profiles. Run `guise create <name>`.\n" }
     let width: u64 = 0
     for name in c.names { width = std.num.max(width, name.len()) }
     let result = ""
     for name in c.names {
         let p = target(c, name)?
-        result.push(if base(active) == name { "● " } else { "  " })
+        result.push(if base(active) == name { paint(color, "32", "● ") } else { "  " })
         if p.tools.is_empty() {
             result.push(name)
         } else {
             std.text.push_pad_end(mut result, name, width, std.text.Char(' '))
             result.push("  ")
-            result.push(std.text.join(p.tools, " · "))
+            result.push(paint(color, "2", std.text.join(p.tools, " · ")))
             result.push(label(c, p)?)
         }
         result.push("\n")
@@ -96,9 +105,10 @@ priv fn optional(s: str) -> Option<str> {
     if s.is_empty() { .None } else { .Some(s.clone()) }
 }
 
-priv fn show(paths: Paths, name: str, p: Target, json: bool) -> str needs { std.sys.Fs } fails { Problem } {
+priv fn show(paths: Paths, name: str, p: Target, json: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Problem } {
     let tools: Map<str, ToolInfo> = Map.new()
-    let result = "$name\n"
+    let color = !json && color_enabled(1)
+    let result = "${paint(color, "1", name)}\n"
     if !p.description.is_empty() { result.push("  ${p.description}\n") }
     for id in p.tools {
         let dir = directory(paths, p, id)?
@@ -120,7 +130,7 @@ priv fn show(paths: Paths, name: str, p: Target, json: bool) -> str needs { std.
         } else {
             result.push("  ")
             std.text.push_pad_end(mut result, id, 10, std.text.Char(' '))
-            result.push("  ${short_path(paths, dir)}\n")
+            result.push("  ${paint(color, "2", short_path(paths, dir))}\n")
             if !p.environment.is_empty() {
                 result.push("    ")
                 result.push(std.text.join(details, " · "))

@@ -27,8 +27,10 @@ priv fn drift(paths: Paths, id: str, env: Plan) -> Vec<str> needs { std.sys.Fs, 
     let bin = executable(id)
     let expected = "${paths.data}/guise/shims/$bin"
     if std.sys.which(bin, .BinaryOnly) != .Some(expected) { warnings.push("PATH bypasses $bin shim") }
+    let activated = std.sys.Env.var("GUISE_SHELL").is_some()
     for k in adapter_keys(id) {
-        if std.sys.Env.var(k) is .Some(value) && env.values.lookup(k) != .Some(value) {
+        let actual = std.sys.Env.var(k)
+        if (activated || actual.is_some()) && env.values.lookup(k) != actual {
             warnings.push("$k differs from active profile")
         }
     }
@@ -84,7 +86,8 @@ priv struct Diagnosis {
 }
 
 priv fn doctor(paths: Paths, root: toml.Value, c: Config, json: bool) -> str
-    needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Problem } {
+    let color = !json && color_enabled(1)
     let warnings: Vec<str> = []
     let mode = string_field(table(root, "settings")?, "resolver", "auto")?
     let selection = current(c, paths)?
@@ -92,9 +95,11 @@ priv fn doctor(paths: Paths, root: toml.Value, c: Config, json: bool) -> str
         Row { key: "shell", value: std.sys.Env.var("GUISE_SHELL") ?? "not activated" },
         Row { key: "resolver", value: mode.clone() },
     ]
-    let output = "resolver    $mode\n"
+    let output = "${paint(color, "2", "resolver")}    $mode\n"
     if metadata("${paths.config}/guise/config.toml")?.is_none() { warnings.push("Missing config · run guise init") }
-    if (std.sys.Env.var("PATH") ?? "").starts_with("${paths.data}/guise/shims:") == false {
+    let path = std.sys.Env.var("PATH") ?? ""
+    let shims = "${paths.data}/guise/shims"
+    if path != shims && !path.starts_with("$shims:") {
         warnings.push("Guise shims are not first on PATH")
     }
     for bin in binaries(c)? {
@@ -114,15 +119,24 @@ priv fn doctor(paths: Paths, root: toml.Value, c: Config, json: bool) -> str
     let _ = automatic(c, paths, canonical(".")?) catch {
         Problem { message } => { warnings.push(message.clone()); Selection { profile: .None, source: "none" } },
     }
+    if selection.profile is .Some(active) {
+        let selected = target(c, active)?
+        let expected = plan(paths, selected)?
+        for id in selected.tools {
+            for warning in drift(paths, id, expected) {
+                if !warnings.contains(warning) { warnings.push(warning.clone()) }
+            }
+        }
+    }
     for name in c.names {
         let p = target(c, name)?
         let env = plan(paths, p)?
         if env.fallback_risk { warnings.push("$name: missing ADC; SDK fallback possible") }
         for id in p.tools {
             let dir = directory(paths, p, id)?
-            output.push("$name  $id  ${short_path(paths, dir)}\n")
+            output.push("${paint(color, "1", name)}  ${paint(color, "36", id)}  ${paint(color, "2", short_path(paths, dir))}\n")
             let note = diagnostic(paths, p, id)?
-            output.push("  $note\n")
+            output.push("  ${paint(color, "2", note)}\n")
             checks.push(Row { key: "$name · $id", value: note.clone() })
             if metadata(dir)? is .Some(st) {
                 let m = st.mode & 511
@@ -135,16 +149,13 @@ priv fn doctor(paths: Paths, root: toml.Value, c: Config, json: bool) -> str
                     warnings.push("$name $id $key: $reason")
                 }
             }
-            for warning in drift(paths, id, env) {
-                if !warnings.contains(warning) { warnings.push(warning.clone()) }
-            }
         }
     }
     if json {
         let result = Diagnosis { schema_version: 1, authentication_checked: false, target: selection.profile, source: selection.source, checks, warnings }
         return "${std.json.encode(result)}\n"
     }
-    for warning in warnings { output.push("! $warning\n") }
+    for warning in warnings { output.push("${paint(color, "33", "!")} $warning\n") }
     output
 }
 

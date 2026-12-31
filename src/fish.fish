@@ -17,7 +17,7 @@ function _guise_refresh --on-variable PWD
         _guise_apply refresh
     end
 end
-function _guise_prompt --on-event fish_prompt
+function _guise_prompt --on-event fish_prompt --on-event fish_preexec
     _guise_path
 end
 function guise

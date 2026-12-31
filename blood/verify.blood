@@ -94,8 +94,13 @@ priv fn inspect(paths: Paths, root: toml.Value, c: Config, args: Vec<str>, json:
     let q = Probe { paths: paths.clone(), root: root.clone(), name: name.clone(), p: p.clone(), env: plan(paths, p)? }
     let tools: Map<str, std.json.Value> = Map.new()
     let states: Vec<str> = []
-    let output = if r.verify { "$name\n" } else { "● $name  ${source_label(paths, s.source)}\n" }
-    if !json && q.env.fallback_risk { std.sys.Stdio.eprintln("! profile has no ADC but default ADC exists; SDKs may use another identity") }
+    let color = !json && color_enabled(1)
+    let warning_mark = paint(!json && color_enabled(2), "33", "!")
+    let heading = paint(color, "1", name)
+    let output = if r.verify { "$heading\n" } else {
+        "${paint(color, "32", "●")} $heading  ${paint(color, "2", source_label(paths, s.source))}\n"
+    }
+    if !json && q.env.fallback_risk { std.sys.Stdio.eprintln("$warning_mark profile has no ADC but default ADC exists; SDKs may use another identity") }
     for id in p.tools {
         if !r.tool.is_empty() && r.tool != id { continue }
         let (auth, account) = observe(q, id, r.remote) ?? ("unknown", "")
@@ -110,7 +115,15 @@ priv fn inspect(paths: Paths, root: toml.Value, c: Config, args: Vec<str>, json:
         if id == "gcloud" { check.insert("adc_present", .Bool(adc)) }
         let dir = directory(paths, p, id)?
         let note = if r.verify { "" } else { diagnostic(paths, p, id)? }
-        let label = match if r.verify { state.clone() } else { auth.clone() } {
+        let displayed = if r.verify { state.clone() } else { auth.clone() }
+        let code = match state {
+            "mismatch" => "31",
+            "matched" => "32",
+            "authenticated" => if r.verify { "33" } else { "32" },
+            "unsupported" => "2",
+            _ => "33",
+        }
+        let label = match displayed {
             "authenticated" => if r.verify { "signed in · no account assertion" } else { "signed in" },
             "unauthenticated" => "signed out",
             "unsupported" => if r.verify { "unsupported" } else { "configured · $note" },
@@ -120,11 +133,13 @@ priv fn inspect(paths: Paths, root: toml.Value, c: Config, args: Vec<str>, json:
         }
         output.push("  ")
         std.text.push_pad_end(mut output, id, if r.verify { 13 } else { 12 }, std.text.Char(' '))
+        let padded = ""
         if !r.verify && ((r.reveal && !account.is_empty()) || id == "gcloud") {
-            std.text.push_pad_end(mut output, label, 10, std.text.Char(' '))
-        } else { output.push(label) }
+            std.text.push_pad_end(mut padded, label, 10, std.text.Char(' '))
+        } else { padded.push(label) }
+        output.push(paint(color, code, padded))
         if !json && !r.verify && s.source != "explicit" {
-            for warning in drift(paths, id, q.env) { std.sys.Stdio.eprintln("! $warning") }
+            for warning in drift(paths, id, q.env) { std.sys.Stdio.eprintln("$warning_mark $warning") }
         }
         if r.reveal && !account.is_empty() { output.push(" · $account") }
         if r.reveal && !project.is_empty() { output.push(" · $project") }
@@ -141,7 +156,7 @@ priv fn inspect(paths: Paths, root: toml.Value, c: Config, args: Vec<str>, json:
             }
             output.push("    ${std.text.join(parts, " · ")}\n")
         }
-        if !r.verify && state == "mismatch" { output.push("! $id ${std.text.replace(reason, "_", " ")}\n") }
+        if !r.verify && state == "mismatch" { output.push("${paint(color, "31", "!")} $id ${std.text.replace(reason, "_", " ")}\n") }
         if !json { continue }
         let value = std.json.Value.parse(std.json.encode(check)) catch { _ => fail invalid() }
         if r.verify { tools.insert(id.clone(), value); continue }
