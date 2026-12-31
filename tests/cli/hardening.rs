@@ -124,7 +124,11 @@ fn fish_restores_shim_priority_after_late_path_changes() {
         emit fish_preexec 'git status'
         command -s git gh vercel
         gh
-        string match -- "$HOME/.local/share/guise/shims" $PATH
+        for entry in $PATH
+            if test "$entry" = "$HOME/.local/share/guise/shims"
+                echo "$entry"
+            end
+        end
     "#;
     let output = success(
         h.cmd(String::from_utf8(fish.stdout).unwrap().trim())
