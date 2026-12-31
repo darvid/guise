@@ -31,7 +31,8 @@ priv fn resource(paths: Paths, p: Target, id: str, key: str) -> Resource fails {
     }
 }
 
-priv fn sharing_overview(paths: Paths, c: Config) -> str needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+priv fn sharing_overview(paths: Paths, c: Config) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Problem } {
+    let color = color_enabled(1)
     let active = current(c, paths)?.profile ?? ""
     let names: Vec<str> = []
     if !active.is_empty() { names.push(base(active).clone()) }
@@ -45,15 +46,16 @@ priv fn sharing_overview(paths: Paths, c: Config) -> str needs { std.sys.Fs, std
             if fields.is_empty() { continue }
             if !heading {
                 if !out.is_empty() { out.push("\n") }
-                if base(active) == name { out.push("● ") }
-                out.push("$name\n")
+                if base(active) == name { out.push(paint(color, "32", "● ")) }
+                out.push("${paint(color, "1", name)}\n")
                 heading = true
             }
             out.push("  $id\n")
             for key in fields {
                 out.push("    ")
                 std.text.push_pad_end(mut out, key, 14, std.text.Char(' '))
-                out.push(if flag(effective(p, id), "share_$key")? { "shared\n" } else { "not shared\n" })
+                out.push(if flag(effective(p, id), "share_$key")? { paint(color, "32", "shared") } else { paint(color, "2", "not shared") })
+                out.push("\n")
             }
         }
     }

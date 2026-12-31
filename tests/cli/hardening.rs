@@ -97,6 +97,77 @@ test -z "$GUISE_SESSION_DISABLED$GUISE_ACTIVE_PROFILE$CLAUDE_CONFIG_DIR" || exit
     success(result);
 }
 #[test]
+fn fish_restores_shim_priority_after_late_path_changes() {
+    let fish = Command::new("sh")
+        .args(["-c", "command -v fish"])
+        .output()
+        .unwrap();
+    if !fish.status.success() {
+        return;
+    }
+    let h = Home::new();
+    h.ok(&["create", "personal", "--tools", "git,gh,vc"]);
+    for bin in ["git", "gh", "vercel"] {
+        h.script(bin, "exit 1");
+    }
+    let script = r#"
+        function earlier_hook --on-event fish_preexec
+            set -gx PATH $HOME/bin $PATH
+        end
+        function gh
+            echo wrapper
+        end
+        guise activate fish | source
+        guise use personal
+        emit fish_prompt
+        set -gx PATH $HOME/bin $PATH
+        emit fish_preexec 'git status'
+        for bin in git gh vercel
+            test (command -s $bin) = "$HOME/.local/share/guise/shims/$bin"; or exit 1
+        end
+        test (gh) = wrapper; or exit 2
+        test (count (string match -- "$HOME/.local/share/guise/shims" $PATH)) -eq 1
+    "#;
+    success(
+        h.cmd(String::from_utf8(fish.stdout).unwrap().trim())
+            .args(["--no-config", "-c", script])
+            .output()
+            .unwrap(),
+    );
+}
+
+#[test]
+fn doctor_checks_shell_drift_only_for_the_selected_target() {
+    let h = Home::new();
+    h.ok(&["create", "personal", "--tools", "claude"]);
+    h.ok(&["create", "work", "--tools", "claude,gh"]);
+    h.script("gh", "exit 1");
+    let mut cmd = h.cmd(GUISE);
+    cmd.args(["doctor", "--json"])
+        .env("GUISE_SESSION_OVERRIDE", "personal:")
+        .env("GUISE_SHELL", "fish")
+        .env("CLAUDE_CONFIG_DIR", h.path(".claude-personal"))
+        .env(
+            "PATH",
+            format!(
+                "{}:{}:/usr/bin:/bin",
+                h.path("bin").display(),
+                h.path(".local/share/guise/shims").display()
+            ),
+        );
+    let report = success(cmd.output().unwrap());
+    assert!(report.contains("shims are not first"), "{report}");
+    assert!(!report.contains("PATH bypasses"), "{report}");
+    assert!(!report.contains("CLAUDE_CONFIG_DIR"), "{report}");
+
+    cmd.env("GUISE_SESSION_OVERRIDE", "work");
+    let report = success(cmd.output().unwrap());
+    assert!(report.contains("PATH bypasses"), "{report}");
+    assert!(report.contains("CLAUDE_CONFIG_DIR"), "{report}");
+    assert!(report.contains("GH_CONFIG_DIR"), "{report}");
+}
+
+#[test]
 fn doctor_reports_drift_without_repairing_it() {
     let h = Home::new();
     h.profiles();

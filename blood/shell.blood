@@ -22,7 +22,7 @@ priv fn template(shell: str) -> str {
                 _guise_apply refresh
             end
         end
-        function _guise_prompt --on-event fish_prompt
+        function _guise_prompt --on-event fish_prompt --on-event fish_preexec
             _guise_path
         end
         function guise
@@ -205,11 +205,6 @@ priv fn narrow_path(path: str) -> str {
     "$prefix${clean[start..]}"
 }
 
-priv fn paint(enabled: bool, code: str, value: str) -> str {
-    if !enabled { return value.clone() }
-    "\u{1b}[${code}m$value\u{1b}[0m"
-}
-
 priv fn hook(paths: Paths, c: Config, args: Vec<str>, statusline: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Problem } {
     let shell = args[1].clone()
     check_shell(shell)?
@@ -310,7 +305,7 @@ priv fn hook(paths: Paths, c: Config, args: Vec<str>, statusline: bool) -> str n
         let reason = if source.starts_with("binding: ") || source.starts_with("project: ") {
             "via ${narrow_path(short_path(paths, source[9..].clone()))}"
         } else { source.clone() }
-        let color = terminal && std.sys.Env.var("NO_COLOR").is_none() && std.sys.Env.var("TERM") != .Some("dumb")
+        let color = color_enabled(2)
         let code = match p.color {
             "red" => "1;31", "green" => "1;32", "yellow" => "1;33",
             "blue" => "1;34", "magenta" => "1;35", _ => "1;36",

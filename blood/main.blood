@@ -88,7 +88,13 @@ priv fn dispatch(args: Vec<str>, json: bool, mut exit: u8) -> str needs { std.sy
         let definitions = completions(args[1])?
         return "$definitions${activate(dirs, args[1])?}"
     }
-    if shim.is_none() && !json && mutating(args) { return mutate(dirs, args)? }
+    if shim.is_none() && !json && mutating(args) {
+        let message = mutate(dirs, args)?
+        if color_enabled(1) && message.starts_with("✓ ") {
+            return std.text.replace(message, "✓ ", paint(true, "32", "✓ "))
+        }
+        return message
+    }
     let root = read_config("${dirs.config}/guise/config.toml")?
     let c = config(root)?
     validate(dirs, c)?
@@ -119,7 +125,7 @@ priv fn dispatch(args: Vec<str>, json: bool, mut exit: u8) -> str needs { std.sy
         "list" if args.len() == 1 => {
             if json { return "${std.json.encode(c.names)}\n" }
             let active = current(c, dirs) ?? Selection { profile: .None, source: "none" }
-            listing(c, active.profile ?? "")?
+            listing(c, active.profile ?? "", color_enabled(1))?
         },
         "show" if args.len() == 2 => {
             let name = qualify(c, dirs, args[1])?
@@ -189,11 +195,11 @@ pub fn main() -> u8 {
                 if json {
                     std.sys.Stdio.write_out("{\"schema_version\":1,\"ok\":false,\"error\":{\"code\":\"invalid_request\"}}\n") ?? ()
                 } else {
-                    std.sys.Stdio.eprintln("Error: $message")
+                    std.sys.Stdio.eprintln("${paint(color_enabled(2), "31", "Error:")} $message")
                 }
                 1
             },
-            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Error: filesystem operation failed: $kind"); 1 },
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("${paint(!json && color_enabled(2), "31", "Error:")} filesystem operation failed: $kind"); 1 },
         }
     }
 }

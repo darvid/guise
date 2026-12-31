@@ -1,7 +1,9 @@
 """Exercise the Blood CLI's interactive paths in a disposable terminal."""
 
+import json
 import os
 import pty
+import re
 import select
 import subprocess
 import tempfile
@@ -46,12 +48,51 @@ def interact(home, args, question, reply, *, success=True):
         os.close(slave)
 
 
+def check_colors(home, env):
+    env = dict(env, TERM="xterm-256color", GUISE_SESSION_OVERRIDE="work")
+
+    def terminal(*args, **overrides):
+        master, slave = pty.openpty()
+        try:
+            subprocess.run(
+                [BINARY, *args],
+                cwd=home,
+                env=env | overrides,
+                stdout=slave,
+                stderr=subprocess.PIPE,
+                check=True,
+                timeout=5,
+            )
+            data = b""
+            while select.select([master], [], [], 0)[0]:
+                data += os.read(master, 4096)
+            return data.replace(b"\r\n", b"\n")
+        finally:
+            os.close(master)
+            os.close(slave)
+
+    for args in [("status",), ("doctor",), ("list",), ("show", "work"), ("share",)]:
+        plain = subprocess.check_output(
+            [BINARY, *args], cwd=home, env=env, stderr=subprocess.PIPE
+        )
+        colored = terminal(*args)
+        assert b"\x1b[" in colored and b"\x1b[" not in plain, args
+        assert re.sub(rb"\x1b\[[0-9;]+m", b"", colored) == plain, args
+        assert terminal(*args, NO_COLOR="") == plain, args
+        assert terminal(*args, TERM="dumb") == plain, args
+    for cmd in ["status", "doctor", "list"]:
+        data = terminal(cmd, "--json")
+        assert b"\x1b" not in data
+        json.loads(data)
+
+
 def check(home):
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
     for args in (["init"], ["create", "work", "--tools", "gh,claude"]):
         subprocess.run(
             [BINARY, *args], check=True, cwd=home, env=env, capture_output=True
         )
+    check_colors(home, env)
     cfg = home / ".config/guise/config.toml"
     prompt = ["set", "work", "gh.account", "--prompt"]
     before = cfg.read_bytes()
