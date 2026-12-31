@@ -42,8 +42,25 @@ See [adapter settings and limitations](docs/adapters.md) for details.
 
 ## Install
 
-On macOS or Linux, install Rust 1.89+ and the tools you want to use.
-From this directory, install or update the local binary:
+Install the GitHub release with [mise](https://mise.jdx.dev/):
+
+```bash
+mise use -g github:darvid/guise@latest
+guise init
+```
+
+Starting with v0.9.0, the release pipeline selects Blood on Apple
+Silicon and Linux (x86_64 and ARM64), and Rust on Intel macOS.
+Neither build needs a compiler at runtime. `guise --version` shows
+`(Blood)` for a Blood release. Both use the same configuration.
+
+After a mise upgrade, run `guise reshim` with the new binary and
+reload your shell hook. If your shell pins a local build, follow the
+[release switch instructions](#switch-between-a-local-build-and-a-github-release).
+
+### Build from source
+
+To build the Rust implementation, install Rust 1.89+ and run:
 
 ```bash
 mise run install
@@ -703,9 +720,13 @@ gh workflow run release.yml --ref main -f resume=v0.1.0
 
 ### Blood port
 
-The standalone Blood implementation lives in `blood/`. The release
-workflow and install tasks still build Rust. The Blood binary does
-not call the Rust binary.
+The standalone Blood implementation lives in `blood/`. It does not
+call Rust. CI checks Rust on all four platforms. On the three Blood
+platforms, CI also verifies the compiler checksum, fetches the locked
+TOML dependency and builds a temporary copy with the Cargo version.
+It runs the same CLI suite against the selected release executable
+before archiving it. A failed Blood build blocks publication rather
+than silently substituting Rust.
 
 Use Blood 0.0.28 and Clang 16 or newer. On first use, fetch the
 locked TOML dependency before running the frozen build:

@@ -60,15 +60,27 @@ priv fn reshim(paths: Paths, c: Config) -> bool needs { std.sys.Fs, std.sys.Proc
     let all: Vec<str> = ["claude", "codex", "gcloud", "git", "gh", "aws", "kubectl", "vc", "vercel", "pi", "gemini"]
     for bin in all {
         let path = "$dir/$bin"
-        if metadata(path)? is .Some(st) {
-            let owned = st.kind == .Symlink && std.sys.Fs.read_link(path)? == exe
-            if managed.contains(bin) && !owned { fail Problem { message: "refusing to replace unrelated link: $path" } }
+        if managed.contains(bin) && metadata(path)? is .Some(st) {
+            let prior = if st.kind == .Symlink { std.sys.Fs.read_link(path)? } else { "" }
+            // mise installs each release under a new path. Only a packaged
+            // guise may take over a previous guise link, never a preview.
+            let upgrade = exe.ends_with("/guise") && prior.starts_with("/") && prior.ends_with("/guise")
+            if prior != exe && !upgrade { fail Problem { message: "refusing to replace unrelated link: $path" } }
         }
     }
     for bin in all {
         let path = "$dir/$bin"
         if metadata(path)? is .Some(st) {
-            if !managed.contains(bin) && st.kind == .Symlink && std.sys.Fs.read_link(path)? == exe {
+            if managed.contains(bin) && std.sys.Fs.read_link(path)? != exe {
+                // Create exclusively under the config lock, then swap without
+                // an interval where the shell would bypass the shim.
+                let staged = "$dir/.upgrade-$bin"
+                std.sys.Fs.symlink(exe, staged)?
+                std.sys.Fs.rename(staged, path) catch {
+                    e => { std.sys.Fs.remove(staged) ?? (); fail e },
+                }
+                changed = true
+            } else if !managed.contains(bin) && st.kind == .Symlink && std.sys.Fs.read_link(path)? == exe {
                 std.sys.Fs.remove(path)?
                 changed = true
             }
