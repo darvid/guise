@@ -201,7 +201,7 @@ pub fn setting(
         (item, key)
     };
     if let Some(raw) = raw {
-        table[field] = if key == "explicit_only" {
+        table[field] = if matches!(key, "explicit_only" | "git.inherit_global") {
             value(raw.parse::<bool>().context("expected true or false")?)
         } else {
             value(raw)

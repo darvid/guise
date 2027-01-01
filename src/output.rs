@@ -359,6 +359,77 @@ fn shell_issues(paths: &Paths, tool: &dyn adapters::Adapter, plan: &adapters::Pl
     }
     issues
 }
+// Ask Git to resolve includes. Never execute a project PATH shim or print
+// config values, which can contain author details and signing material.
+fn git_health(paths: &Paths, ctx: &adapters::ContextData) -> String {
+    let inherited = ctx.flag("inherit_global");
+    let file = ctx.dir.join("config");
+    let missing = if inherited {
+        !paths.home.join(".gitconfig").is_file() && !paths.config.join("git/config").is_file()
+    } else {
+        !file.is_file()
+    };
+    let mut author = ctx.option("name").is_some();
+    let mut signing = ctx.option("signing_key").is_some();
+    let mut key = signing;
+    let mut ssh = signing;
+    if !missing {
+        let mut cmd = std::process::Command::new("/usr/bin/git");
+        cmd.env_clear()
+            .env("HOME", &paths.home)
+            .env("XDG_CONFIG_HOME", &paths.config);
+        if !inherited {
+            cmd.env("GIT_CONFIG_GLOBAL", file);
+        }
+        cmd.args([
+            "config",
+            "--global",
+            "--includes",
+            "--null",
+            "--get-regexp",
+            "^(user[.](name|email|signingkey)|commit[.]gpgsign|gpg[.]format)$",
+        ]);
+        let Some(out) =
+            execution::probe(&mut cmd).filter(|o| matches!(o.status.code(), Some(0 | 1)))
+        else {
+            return "Git config unreadable or system Git unavailable".into();
+        };
+        let mut name = false;
+        let mut email = false;
+        for field in String::from_utf8_lossy(&out.stdout).split_terminator('\0') {
+            let (k, v) = field.split_once('\n').unwrap_or((field, "true"));
+            match k {
+                "user.name" => name = !v.trim().is_empty(),
+                "user.email" => email = !v.trim().is_empty(),
+                "user.signingkey" => key = !v.trim().is_empty(),
+                "commit.gpgsign" => {
+                    signing = matches!(v.to_ascii_lowercase().as_str(), "true" | "yes" | "on" | "1")
+                }
+                "gpg.format" => ssh = v.eq_ignore_ascii_case("ssh"),
+                _ => (),
+            }
+        }
+        author |= name && email;
+    }
+    let identity = if author {
+        "author configured"
+    } else {
+        "missing author name or email"
+    };
+    let status = if ctx.option("signing_key").is_some() {
+        "SSH signing enabled by shim"
+    } else if !signing {
+        "automatic signing off"
+    } else if ssh && !key {
+        "SSH signing enabled, no explicit key"
+    } else if ssh {
+        "SSH signing enabled"
+    } else {
+        "automatic signing enabled"
+    };
+    format!("{identity} · {status}")
+}
+
 pub fn doctor(paths: &Paths, c: &Config, s: &Selection, json_output: bool) -> Result<()> {
     let mut rows = vec![];
     let mut warnings = vec![];
@@ -472,7 +543,9 @@ pub fn doctor(paths: &Paths, c: &Config, s: &Selection, json_output: bool) -> Re
         for id in &p.tools {
             let t = adapters::get(id)?;
             let ctx = t.context(paths, n, p)?;
-            let note = if ctx.dir.is_dir() {
+            let note = if id == "git" {
+                format!("{} · {}", t.diagnostic(&ctx), git_health(paths, &ctx))
+            } else if ctx.dir.is_dir() {
                 t.diagnostic(&ctx)
             } else {
                 "missing directory · run `guise init`".into()

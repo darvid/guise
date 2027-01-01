@@ -44,7 +44,11 @@ priv fn diagnostic(paths: Paths, p: Target, id: str) -> str needs { std.sys.Fs }
         "claude" => "keychain isolation unverified",
         "codex" => "native credential storage · isolation unverified",
         "github" => string_field(opts, "host", "github.com")?,
-        "git" => "profile gitconfig",
+        "git" => {
+            if flag(opts, "inherit_global")? { "global gitconfig" }
+            else if metadata("$dir/config")?.is_none() { "missing profile gitconfig" }
+            else { "profile gitconfig" }
+        },
         "pi" => string_field(opts, "provider", "interactive provider selection")?,
         "gemini" => "interactive Google login",
         "vercel" => string_field(opts, "scope", "native scope")?,
@@ -85,8 +89,55 @@ priv struct Diagnosis {
     checks: Vec<Row>,
 }
 
+// Read only Git's identity and signing settings, never a PATH shim.
+priv fn git_health(paths: Paths, dir: str, opts: toml.Value) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let inherited = flag(opts, "inherit_global")?
+    let missing = if inherited {
+        metadata("${paths.home}/.gitconfig")?.is_none() && metadata("${paths.config}/git/config")?.is_none()
+    } else { metadata("$dir/config")?.is_none() }
+    let name = false
+    let email = false
+    let signing = false
+    let ssh = false
+    let key = false
+    if !missing {
+        let env: Vec<str> = ["HOME=${paths.home}", "XDG_CONFIG_HOME=${paths.config}"]
+        if !inherited { env.push("GIT_CONFIG_GLOBAL=$dir/config") }
+        let cmd = std.sys.command("/usr/bin/git")
+        cmd.env = .Some(env)
+        cmd.args = ["config", "--global", "--includes", "--null", "--get-regexp",
+            "^(user[.](name|email|signingkey)|commit[.]gpgsign|gpg[.]format)$$"]
+        cmd.timeout_ns = 5000000000
+        let result = std.sys.Process.run_status(cmd) catch { _ => fail invalid() }
+        let .Code(code) = result.status else { fail invalid() }
+        if code > 1 || result.timed_out { fail invalid() }
+        for field in std.text.split(result.stdout, "\u{0}") {
+            let pair = std.text.split_once(field, "\n") catch {
+                NotFound { .. } => std.text.Pair { before: field.clone(), after: "true" },
+            }
+            let value = std.text.ascii_lower_str(std.text.trim(pair.after))
+            match pair.before {
+                "user.name" => { name = !value.is_empty() },
+                "user.email" => { email = !value.is_empty() },
+                "user.signingkey" => { key = !value.is_empty() },
+                "commit.gpgsign" => { signing = value == "true" || value == "yes" || value == "on" || value == "1" },
+                "gpg.format" => { ssh = value == "ssh" },
+                _ => (),
+            }
+        }
+    }
+    let identity = if (name && email) || opts.get("name").is_some() { "author configured" } else { "missing author name or email" }
+    let status = if opts.get("signing_key").is_some() { "SSH signing enabled by shim" }
+        else if !signing { "automatic signing off" }
+        else if ssh && !key { "SSH signing enabled, no explicit key" }
+        else if ssh { "SSH signing enabled" }
+        else { "automatic signing enabled" }
+    "$identity · $status"
+}
+
 priv fn doctor(paths: Paths, root: toml.Value, c: Config, json: bool) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Problem } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { Problem } {
     let color = !json && color_enabled(1)
     let warnings: Vec<str> = []
     let mode = string_field(table(root, "settings")?, "resolver", "auto")?
@@ -136,6 +187,10 @@ priv fn doctor(paths: Paths, root: toml.Value, c: Config, json: bool) -> str
             let dir = directory(paths, p, id)?
             output.push("${paint(color, "1", name)}  ${paint(color, "36", id)}  ${paint(color, "2", short_path(paths, dir))}\n")
             let note = diagnostic(paths, p, id)?
+            if id == "git" {
+                let health = git_health(paths, dir, effective(p, id)) ?? "Git config unreadable or system Git unavailable"
+                note.push(" · $health")
+            }
             output.push("  ${paint(color, "2", note)}\n")
             checks.push(Row { key: "$name · $id", value: note.clone() })
             if metadata(dir)? is .Some(st) {

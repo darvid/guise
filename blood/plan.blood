@@ -21,7 +21,7 @@ priv fn plan(paths: Paths, p: Target) -> Plan needs { std.sys.Fs } fails { Probl
                 values.insert("GH_HOST", string_field(options, "host", "github.com")?)
             },
             "git" => {
-                values.insert("GIT_CONFIG_GLOBAL", "$dir/config")
+                if !flag(options, "inherit_global")? { values.insert("GIT_CONFIG_GLOBAL", "$dir/config") }
                 if options.get_str("name") is .Some(name) {
                     let email = string_field(options, "email", "")?
                     values.insert("GIT_AUTHOR_NAME", name.clone())

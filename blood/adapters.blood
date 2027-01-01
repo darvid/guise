@@ -202,7 +202,7 @@ priv fn settings(id: str) -> Vec<str> {
         "vercel" => ["scope", "account"],
         "kubectl" => ["context", "namespace", "account"],
         "github" => ["host", "account"],
-        "git" => ["name", "email", "signing_key", "ssh_identity"],
+        "git" => ["name", "email", "signing_key", "ssh_identity", "inherit_global"],
         "pi" => ["provider"],
         _ => [],
     }
@@ -268,7 +268,7 @@ priv fn shareable(id: str, key: str) -> bool {
 priv fn validate_tool(paths: Paths, p: Target, id: str, dir: str) needs { std.sys.Fs } fails { Problem } {
     let options: toml.Value = p.options.lookup(id) ?? .Table([])
     for key in keys(options)? {
-        if shareable(id, key) {
+        if shareable(id, key) || (id == "git" && key == "inherit_global") {
             let _ = flag(options, key)?
             continue
         }

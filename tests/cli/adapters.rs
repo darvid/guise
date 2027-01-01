@@ -87,6 +87,54 @@ fn optional_shims_follow_profile_registration() {
 }
 
 #[test]
+fn git_global_inheritance_is_explicit_and_reversible() {
+    let h = configured("'git'", "");
+    let private = h.path(".config/git-work/config");
+    let global = "[include]\npath = ~/.identity\n[commit]\ngpgsign = true\n[gpg]\nformat = ssh\n";
+    fs::write(h.path(".gitconfig"), global).unwrap();
+    fs::write(
+        h.path(".identity"),
+        "[user]\nname = Fixture\nemail = fake@example.invalid\nsigningkey = synthetic-key\n",
+    )
+    .unwrap();
+    let report = h.ok(&["doctor", "--json"]);
+    assert!(report.contains("missing profile gitconfig"), "{report}");
+    assert!(report.contains("missing author name or email"));
+    assert!(report.contains("automatic signing off"));
+
+    let read = |key: &str| {
+        success(
+            h.cmd(GUISE)
+                .env("GIT_CONFIG_GLOBAL", h.path("other"))
+                .args(["exec", "work", "--", "git", "config", "--get", key])
+                .output()
+                .unwrap(),
+        )
+    };
+    fs::write(
+        &private,
+        "[user]\nname = Local\nemail = local@example.invalid\n",
+    )
+    .unwrap();
+    assert_eq!(read("user.name").trim(), "Local");
+    h.fails(&["set", "work", "git.inherit_global", "maybe"]);
+    h.ok(&["set", "work", "git.inherit_global", "true"]);
+    assert_eq!(read("user.name").trim(), "Fixture");
+    assert_eq!(read("commit.gpgsign").trim(), "true");
+    let report = h.ok(&["doctor", "--json"]);
+    assert!(
+        report.contains("author configured") && report.contains("SSH signing enabled"),
+        "{report}"
+    );
+    assert!(!report.contains("synthetic-key") && !report.contains("fake@example.invalid"));
+    h.ok(&["unset", "work", "git.inherit_global"]);
+    assert_eq!(read("user.name").trim(), "Local");
+    assert_eq!(fs::read_to_string(h.path(".gitconfig")).unwrap(), global);
+    h.config("[profiles.work]\ntools=['git']\n[profiles.work.git]\ninherit_global='true'");
+    h.fails(&["doctor"]);
+}
+
+#[test]
 fn git_and_github_pair_identity_without_changing_global_files() {
     let h = configured(
         "'git','github'",

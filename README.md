@@ -562,7 +562,10 @@ and `vc`. The seven new adapters install shims only when at least
 one profile enables them. Once enabled anywhere, the default deny
 policy applies to other active profiles too. Enable Git in each
 profile where you need it. Git uses a profile-specific global config
-instead of your usual global Git settings.
+by default. To use your usual Git settings for a trusted profile,
+run `guise set personal git.inherit_global true`. This includes
+credential helpers and conditional includes, not just signing.
+See [Git configuration](docs/adapters.md#git-configuration).
 
 For these tools, `configured` means Guise selected a configuration,
 not that authentication succeeded. `--verify` can make network

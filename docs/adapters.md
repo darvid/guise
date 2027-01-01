@@ -262,7 +262,9 @@ expectations checked by `guise status --verify`, not enforcement
 or automatic account selection. A mismatch is displayed and sets
 `account_mismatch` in JSON. Do not rely on exit code for enforcement.
 
-Git uses `GIT_CONFIG_GLOBAL=~/.config/git-dev/config`, not your
+### Git configuration
+
+By default Git uses `GIT_CONFIG_GLOBAL=~/.config/git-dev/config`, not your
 regular global Git config. Check any hooks, signing programs and
 credential settings you need before committing. Configure both
 `name` and `email` or use native Git settings in that profile.
@@ -272,6 +274,29 @@ identity with OpenSSH; the existing SSH agent is not replaced.
 When GitHub is also enabled, the Git shim routes HTTPS credentials
 for its host through `gh auth git-credential`. Git has no login
 command. Check locally with `git var GIT_AUTHOR_IDENT`.
+
+To use Git's normal global files for a trusted profile, set
+`git.inherit_global = true` or run:
+
+```bash
+guise set personal git.inherit_global true
+guise doctor
+```
+
+This clears `GIT_CONFIG_GLOBAL` instead of selecting the private file.
+The private file stays on disk. Git loads your normal global aliases,
+signing programs, conditional includes and credential helpers. Writes
+with `git config --global` now change your normal settings. Explicit
+Guise author and signing options still apply to shim commands.
+Use `guise unset personal git.inherit_global` to restore isolation.
+
+For selective sharing, keep isolation and add Git `[include]` entries
+to the profile config for reviewed files only. Never include personal
+credentials in a work profile.
+
+`doctor` uses the system Git to inspect global author and signing
+settings without displaying values. It does not test keys, run a
+signer or check repository-specific overrides.
 
 ### AWS CLI
 
