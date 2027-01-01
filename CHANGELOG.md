@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/darvid/guise/compare/v0.9.0...v0.10.0) (2027-01-01)
+
+
+### Features
+
+* **git:** support global config inheritance and report signing status ([#25](https://github.com/darvid/guise/issues/25)) ([51c7355](https://github.com/darvid/guise/commit/51c73556679cbbfc2902a4703c1c9c9002dae28664b4235ec820a79412f5b36c))
+
 ## [0.9.0](https://github.com/darvid/guise/compare/v0.8.1...v0.9.0) (2026-12-31)
 
 
