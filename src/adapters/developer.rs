@@ -107,7 +107,13 @@ impl Adapter for Git {
         &["git"]
     }
     fn settings(&self) -> &'static [&'static str] {
-        &["name", "email", "signing_key", "ssh_identity"]
+        &[
+            "name",
+            "email",
+            "signing_key",
+            "ssh_identity",
+            "inherit_global",
+        ]
     }
     fn keys(&self) -> &'static [&'static str] {
         &[
@@ -140,7 +146,9 @@ impl Adapter for Git {
         Ok(())
     }
     fn environment(&self, c: &ContextData, p: &mut Plan) -> Result<()> {
-        p.path("GIT_CONFIG_GLOBAL", &c.dir.join("config"))?;
+        if !c.flag("inherit_global") {
+            p.path("GIT_CONFIG_GLOBAL", &c.dir.join("config"))?;
+        }
         if let Some(name) = c.option("name") {
             p.put("GIT_AUTHOR_NAME", name);
             p.put("GIT_COMMITTER_NAME", name);
@@ -196,7 +204,13 @@ impl Adapter for Git {
             "Git has no login command; configure your profile's Git identity and use guise login github for GitHub",
         )
     }
-    fn diagnostic(&self, _: &ContextData) -> String {
-        "profile gitconfig".into()
+    fn diagnostic(&self, c: &ContextData) -> String {
+        if c.flag("inherit_global") {
+            "global gitconfig".into()
+        } else if c.dir.join("config").is_file() {
+            "profile gitconfig".into()
+        } else {
+            "missing profile gitconfig".into()
+        }
     }
 }

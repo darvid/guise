@@ -86,7 +86,7 @@ priv fn set_field(mut raw: str, path: str, p: Target, args: Vec<str>) needs { st
         if parts.len() != 2 || parts[1] != "account" || parts[0] == "env" { fail Problem { message: "--prompt requires TOOL.account" } }
         prompt("Expected ${parts[0]} account for ${p.name}: ")?
     } else { args[3].clone() }
-    if key == "explicit_only" {
+    if key == "explicit_only" || key == "git.inherit_global" {
         if value != "true" && value != "false" { fail Problem { message: "expected true or false" } }
         put(mut raw, "$path.$field", value)?
     } else { put(mut raw, "$path.$field", toml.format_toml_string(value))? }

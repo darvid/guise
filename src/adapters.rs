@@ -23,7 +23,7 @@ impl ContextData<'_> {
     fn value<'b>(&'b self, key: &str, default: &'b str) -> &'b str {
         self.option(key).unwrap_or(default)
     }
-    fn flag(&self, key: &str) -> bool {
+    pub(crate) fn flag(&self, key: &str) -> bool {
         self.options
             .and_then(|opts| opts.get(key))
             .and_then(toml::Value::as_bool)
@@ -96,10 +96,11 @@ pub trait Adapter: Sync {
         if let Some(options) = options {
             for (k, v) in options {
                 ensure!(
-                    (k.strip_prefix("share_")
+                    (self.id() == "git" && k == "inherit_global" && v.is_bool())
+                        || (k.strip_prefix("share_")
                         .is_some_and(|key| self.resources().iter().any(|r| r.name == key))
                         && v.is_bool())
-                        || (self.settings().contains(&k.as_str())
+                        || (k != "inherit_global" && self.settings().contains(&k.as_str())
                             && v.as_str()
                                 .is_some_and(|s| !s.is_empty() && !s.chars().any(char::is_control))),
                     "invalid {} setting: {k}",
